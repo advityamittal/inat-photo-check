@@ -69,7 +69,8 @@ def test_summarize_counts():
     assert (s["observed_on_min"], s["observed_on_max"]) == ("2026-11-20", "2026-12-05")
     rec = s["flagged_observations"][1]
     assert rec["photos"] == [{"photo_id": 4, "hidden": True,
-                              "flags": [{"flag": "artificially generated content", "resolved": False}]}]
+                              "flags": [{"flag": "artificially generated content", "resolved": False}],
+                              "signals": []}]
     assert s["open_watched_photos"] == 2
 
 
@@ -215,3 +216,67 @@ def test_census_keeps_what_it_read_when_a_response_is_cut_off(tmp_path, monkeypa
     assert rc == 3 and len(calls) == 2
     assert "observations: 200" in out
     assert f"stopped early: {type(failure).__name__}" in out
+
+
+def _sized(pid, w, h, flags=(), url=None):
+    p = photo(pid, flags, url)
+    p["original_dimensions"] = {"width": w, "height": h}
+    return p
+
+
+def test_checks_are_counted_per_photo_group():
+    ai_hidden = SITE + "assets/artificially-generated-content-square.png"
+    cp_hidden = SITE + "assets/copyright-infringement-square.png"
+    new_user = {"id": 7, "login": "u7", "created_at": "2026-12-01T10:00:00Z", "observations_count": 2}
+    old_user = {"id": 8, "login": "u8", "created_at": "2015-01-01T10:00:00Z", "observations_count": 900}
+    rows = [
+        # open AI flag, generator size, brand-new account
+        dict(obs(30, 7, [_sized(1, 1024, 1024, [flag("artificially generated content", False)], ai_hidden)]),
+             user=new_user, created_at="2026-12-01T12:00:00Z"),
+        # open copyright flag, small photo, old account
+        dict(obs(29, 8, [_sized(2, 640, 480, [flag("copyright infringement", False)], cp_hidden)]),
+             user=old_user, created_at="2026-12-01T12:00:00Z"),
+        # both flags open on one photo: counted in both open groups
+        dict(obs(28, 8, [_sized(3, 2048, 1536, [flag("copyright infringement", False, 1),
+                                                flag("artificially generated content", False, 2)], ai_hidden)]),
+             user=old_user, created_at="2026-12-01T12:00:00Z"),
+        # resolved AI flag, visible again, generator size
+        dict(obs(27, 8, [_sized(4, 1024, 1024, [flag("artificially generated content", True)])]),
+             user=old_user, created_at="2026-12-01T12:00:00Z"),
+        # unflagged: one ordinary, one small; spam flag doesn't make it "flagged"
+        dict(obs(26, 8, [_sized(5, 2048, 1536), _sized(6, 500, 375, [flag("spam", False)])]),
+             user=old_user, created_at="2026-12-01T12:00:00Z"),
+    ]
+    s = summarize(rows)
+    assert dict(s["group_photos"]) == {"open AI flag": 2, "open copyright flag": 2,
+                                       "resolved copyright/AI flags": 1, "no copyright/AI flag": 2}
+    g = s["group_signals"]
+    assert g[("open AI flag", "ai_size")] == 1
+    assert g[("open AI flag", "new_account")] == 1 and g[("open AI flag", "few_observations")] == 1
+    assert g[("open copyright flag", "small_photo")] == 1
+    assert g[("open copyright flag", "ai_size")] == 0
+    assert g[("resolved copyright/AI flags", "ai_size")] == 1
+    assert g[("no copyright/AI flag", "small_photo")] == 1 and g[("no copyright/AI flag", "ai_size")] == 0
+    assert sum(s["missing"].values()) == 0
+    # the --out record carries each flagged photo's reasons
+    first = s["flagged_observations"][0]
+    assert first["photos"][0]["signals"] == ["ai_size", "new_account", "few_observations"]
+    text = format_summary(s)
+    assert "checks firing, by photo group (photos, % of the group):" in text
+    assert ("  open AI flag (n=2): ai_size 1 (50.0%), small_photo 0 (0.0%), "
+            "new_account 1 (50.0%), few_observations 1 (50.0%)") in text
+    assert "  no copyright/AI flag (n=2): ai_size 0 (0.0%), small_photo 1 (50.0%)," in text
+    assert "photos missing data for a check: size 0, account created_at 0, account observations_count 0" in text
+    j = json.loads(json.dumps(to_json(s)))
+    assert j["group_signals"]["open AI flag|ai_size"] == 1
+
+
+def test_missing_data_is_counted_not_hidden():
+    s = summarize(sample())  # these fixtures have no account dates or counts
+    assert s["missing"]["account created_at"] == 7 and s["missing"]["account observations_count"] == 7
+    assert s["missing"]["size"] == 0
+    no_size = photo(1)
+    no_size["original_dimensions"] = None
+    assert summarize([obs(1, 1, [no_size, _sized(2, None, 300)])])["missing"]["size"] == 2
+    text = format_summary(summarize([]))
+    assert "  open AI flag (n=0): ai_size 0, small_photo 0, new_account 0, few_observations 0" in text
