@@ -33,6 +33,7 @@ Many of those scored 1.00. Don't flag anyone's photo on a detector score alone.
 
 ```bash
 pip install -r requirements.txt
+python -m inatcheck photos ./photos --d1 2026-12-01 --max-photos 200   # openly licensed photos only
 python -m inatcheck dups ./photos                                      # near-duplicates, across accounts
 ```
 

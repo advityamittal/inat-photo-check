@@ -16,7 +16,7 @@ needed. This client:
   a cache file that can't be read anyway is treated as a miss and fetched
   again.
 
-It only does GET requests. Photo downloads are not part of this module.
+It only does GET requests. Photo downloads are in photos.py.
 """
 
 from __future__ import annotations
@@ -70,12 +70,12 @@ def urllib_transport(url: str, headers: dict, timeout: float) -> tuple[int, dict
         return e.code, dict(e.headers or {}), e.read() or b""
 
 
-def _write_atomic(path: Path, text: str) -> None:
-    """Write `text` to `path` so readers see the old file or the new one, never half."""
+def _write_atomic(path: Path, data: str | bytes) -> None:
+    """Write `data` to `path` so readers see the old file or the new one, never half."""
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
     try:
-        with os.fdopen(fd, "w") as f:
-            f.write(text)
+        with os.fdopen(fd, "wb" if isinstance(data, bytes) else "w") as f:
+            f.write(data)
         os.replace(tmp, path)
     except BaseException:
         try:

@@ -3,6 +3,7 @@
     python -m inatcheck dups PHOTO_DIR [--max-phash N] [--max-dhash N] [--json]
     python -m inatcheck census [--cache DIR] [--pages N] [filters] [--out FILE] [--json]
     python -m inatcheck aiscore PHOTO_DIR [--model ID] [--revision REV] [--threshold X] [--json]
+    python -m inatcheck photos PHOTO_DIR [--cache DIR] [--pages N] [filters] [--size S] [--max-photos N]
 
 dups: near-duplicate photos in a local folder. PHOTO_DIR holds one
 sub-folder per account, each with that account's photos
@@ -16,6 +17,10 @@ flags it can see. See inatcheck/census.py.
 aiscore: runs an open AI-image detector locally on the photos in a folder
 (same layout as dups) and lists the ones it rates as likely AI-generated.
 Needs the extras in requirements-ai.txt. See inatcheck/aiscore.py.
+
+photos: downloads the visible, CC-licensed photos of the observations a
+search returns into PHOTO_DIR/<account id>/<photo id>.jpg, for dups and
+aiscore (read-only, polite, capped). See inatcheck/photos.py.
 """
 
 from __future__ import annotations
@@ -24,6 +29,7 @@ import argparse
 import http.client
 import json
 import sys
+from collections import Counter
 from pathlib import Path
 
 from PIL import Image, UnidentifiedImageError
@@ -35,6 +41,8 @@ from .census import format_summary, summarize, to_json
 from .client import DEFAULT_DAILY_CAP, APIError, BudgetExceeded, INatClient
 from .hashing import hashes, to_hex
 from .index import DEFAULT_MAX_DHASH, DEFAULT_MAX_PHASH, NearDupIndex
+from .photos import (SIZES, MediaBudgetExceeded, MediaFetcher, PhotoUnavailable, photo_path, photo_url,
+                     skip_reason)
 
 IMAGE_EXT = {".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".tif", ".tiff"}
 
@@ -149,6 +157,11 @@ def cmd_aiscore(args: argparse.Namespace) -> int:
 
 make_client = INatClient  # swapped in tests
 make_detector = Detector  # swapped in tests
+make_fetcher = MediaFetcher  # swapped in tests
+
+# This many photos in a row that can't be had: something is wrong beyond one
+# photo (blocked, bucket moved), so stop instead of asking for every other one.
+MAX_UNAVAILABLE_IN_A_ROW = 20
 
 
 CENSUS_FILTERS = {
@@ -163,12 +176,62 @@ CENSUS_FILTERS = {
 }
 
 
-def cmd_census(args: argparse.Namespace) -> int:
+def _query(args: argparse.Namespace) -> dict:
     query = {"photos": "true"}
     for name in CENSUS_FILTERS:
         v = getattr(args, name)
         if v is not None:
             query[name] = v
+    return query
+
+
+def cmd_photos(args: argparse.Namespace) -> int:
+    root = Path(args.photo_dir)
+    client = make_client(cache_dir=args.cache, daily_cap=args.daily_cap)
+    fetcher = make_fetcher(cache_dir=args.cache)
+    observations = client.iter_observations(dict(_query(args), per_page=args.per_page), max_pages=args.pages)
+    seen, skipped, stopped, full, in_a_row = 0, Counter(), None, False, 0
+    try:
+        for o, p in ((o, p) for o in observations for p in o.get("photos") or []):
+            if fetcher.downloaded >= args.max_photos:
+                full = True
+                break
+            seen += 1
+            url = photo_url(p, args.size)
+            if url is None:
+                skipped[skip_reason(p) or "other host or url"] += 1
+                continue
+            try:
+                if not fetcher.fetch(url, photo_path(root, o, p, url)):
+                    skipped["already downloaded"] += 1
+                in_a_row = 0  # saved now or before: either way the run isn't stuck
+            except PhotoUnavailable as e:  # this photo only: count it and go on
+                skipped[e.reason] += 1
+                in_a_row += 1
+                if in_a_row >= MAX_UNAVAILABLE_IN_A_ROW:
+                    stopped = f"{in_a_row} photos in a row couldn't be downloaded (last: {e.reason}, {e})"
+                    break
+    except (BudgetExceeded, MediaBudgetExceeded) as e:
+        stopped = str(e)
+    except (APIError, OSError, http.client.HTTPException) as e:
+        stopped = f"{type(e).__name__}: {e}"
+    hour_b, day_b = fetcher.used()
+    print(f"photos seen: {seen}, downloaded: {fetcher.downloaded} ({fetcher.bytes_downloaded / 1e6:.1f} MB) "
+          f"into {root}")
+    if skipped:
+        print("not downloaded: " + ", ".join(f"{k} {n}" for k, n in sorted(skipped.items())))
+    print(f"requests: {client.requests_made} new API, {client.cache_hits} API from cache; "
+          f"photo data this hour {hour_b / 1e6:.1f} MB, today {day_b / 1e6:.1f} MB (UTC)")
+    if full:
+        print(f"stopped at --max-photos {args.max_photos}")
+    if stopped:
+        print(f"stopped early: {stopped}")
+        return 3
+    return 0
+
+
+def cmd_census(args: argparse.Namespace) -> int:
+    query = _query(args)
     client = make_client(cache_dir=args.cache, daily_cap=args.daily_cap)
     observations, stopped = [], None
     try:
@@ -223,5 +286,16 @@ def main(argv: list[str] | None = None) -> int:
                    help=f"list photos rated at least this likely AI (0-1, default {DEFAULT_THRESHOLD})")
     a.add_argument("--json", action="store_true", help="every photo with its raw detector output")
     a.set_defaults(func=cmd_aiscore)
+    ph = sub.add_parser("photos", help="download visible CC-licensed photos of a search (read-only, capped)")
+    ph.add_argument("photo_dir", help="folder to fill: PHOTO_DIR/<account id>/<photo id>.jpg")
+    ph.add_argument("--cache", default="cache", help="folder for cached API answers and usage (default ./cache)")
+    ph.add_argument("--pages", type=int, default=5, help="search pages to read (one request each; default 5)")
+    ph.add_argument("--per-page", type=int, default=200)
+    ph.add_argument("--daily-cap", type=int, default=DEFAULT_DAILY_CAP)
+    ph.add_argument("--size", choices=SIZES, default="medium", help="photo size (default medium, about 500 px)")
+    ph.add_argument("--max-photos", type=int, default=200, help="download at most this many (default 200)")
+    for name, help_text in CENSUS_FILTERS.items():
+        ph.add_argument("--" + name.replace("_", "-"), dest=name, help=help_text)
+    ph.set_defaults(func=cmd_photos)
     args = ap.parse_args(argv)
     return args.func(args)

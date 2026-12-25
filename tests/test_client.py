@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 
 import pytest
 
@@ -197,7 +198,7 @@ def test_a_write_cut_off_midway_leaves_no_cache_file(tmp_path, monkeypatch):
     real_replace = client_mod.os.replace
 
     def interrupted(src, dst):
-        if "api" in str(dst):
+        if Path(dst).parent.name == "api":
             raise KeyboardInterrupt  # Ctrl-C between writing the answer and renaming it
         real_replace(src, dst)
 
@@ -213,11 +214,23 @@ def test_a_write_cut_off_midway_leaves_no_cache_file(tmp_path, monkeypatch):
     assert len(list((tmp_path / "api").iterdir())) == 1
 
 
-def test_usage_file_is_replaced_whole(tmp_path):
+def test_usage_file_is_replaced_whole(tmp_path, monkeypatch):
     ft = FakeTime()
     api = FakeAPI([(200, {}, {"i": i}) for i in range(2)])
     c = _client(tmp_path, api, ft)
     c.get("x", {"i": 0})
-    c.get("x", {"i": 1})
-    assert json.loads((tmp_path / "usage.json").read_text())["requests"] == 2
+    assert c.used_today() == 1
+    real_replace = client_mod.os.replace
+
+    def interrupted(src, dst):
+        if Path(dst).name == "usage.json":
+            raise KeyboardInterrupt  # Ctrl-C while the new count is being saved
+        real_replace(src, dst)
+
+    monkeypatch.setattr(client_mod.os, "replace", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        c.get("x", {"i": 1})
+    # the old count is still there and readable, and no temp file is left
+    assert json.loads((tmp_path / "usage.json").read_text())["requests"] == 1
+    assert c.used_today() == 1
     assert not [p for p in tmp_path.iterdir() if p.name.endswith(".tmp")]

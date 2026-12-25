@@ -4,7 +4,7 @@ Helps iNaturalist curators find photos that were probably copied from someone el
 
 It only reads. It never flags, comments or changes anything on iNaturalist; a curator looks at the reasons and decides.
 
-Early days: right now it finds near-duplicate photos in a folder (the same picture re-uploaded under different accounts, re-saved, resized or lightly cropped), and it can count the photo flags the public API shows for a search, along with how often a few simple checks fire on flagged and unflagged photos. It can also run an open AI-image detector on a folder of photos. A ranked report comes next.
+Early days: right now it finds near-duplicate photos in a folder (the same picture re-uploaded under different accounts, re-saved, resized or lightly cropped), and it can count the photo flags the public API shows for a search, along with how often a few simple checks fire on flagged and unflagged photos. It can also run an open AI-image detector on a folder of photos, and download the openly licensed photos of a search to run both on. A ranked report comes next.
 
 ## Try it
 
@@ -36,6 +36,14 @@ It sends at most one request per second, stops at 8,000 requests a day, waits an
 Runs an open AI-image detector on your own computer (same folder layout as `dups`) and lists the photos it rates as likely AI-generated (`--threshold`, default 0.9). `--json` gives every photo's raw score. The default model is [Organika/sdxl-detector](https://huggingface.co/Organika/sdxl-detector) (CC BY-NC 3.0, non-commercial use only); transformers downloads it the first time. `--model` takes any other image-classification model whose labels say which class is AI and which is real, and `--revision` pins a version.
 
 Free detectors like this one are known to flag real photos, and they do worse on generators they weren't trained on. Treat the score as one hint among the others, never as the answer.
+
+## Download photos to check
+
+    python -m inatcheck photos PHOTO_DIR --d1 2026-12-01 --pages 2 --max-photos 200
+
+Fills `PHOTO_DIR/<account id>/<photo id>.jpg` with the photos of the observations a search returns, ready for `dups` and `aiscore`. It takes the same search filters as `census` and `--size` (`small`, `medium` (default, about 500 px), `large`, `original`).
+
+Only photos with a Creative Commons licence are downloaded, and only from iNaturalist's open-data bucket; photos iNaturalist is hiding while a flag is open are skipped, never fetched another way. Same politeness as the census (one request per second, API answers cached), plus a cap on photo data: 1 GB per hour and 5 GB per day, shared between runs and well under iNaturalist's 5 GB / 24 GB limits. Photos already in `PHOTO_DIR` aren't downloaded again. A photo that's gone or doesn't open as an image is skipped and counted; the run only stops at a cap, when the server stays busy or the network fails, or after 20 such photos in a row.
 
 ## How it works
 
