@@ -18,8 +18,6 @@ from __future__ import annotations
 import numpy as np
 from PIL import Image, ImageOps
 
-HASH_BITS = 64
-
 
 def _gray(img: Image.Image, size: tuple[int, int]) -> np.ndarray:
     # Respect the EXIF orientation so a rotated upload hashes like the

@@ -32,6 +32,14 @@ class PhotoRecord:
 
 @dataclass
 class DupGroup:
+    """A connected group of near-duplicate photos.
+
+    Groups use single linkage: a photo joins when it is close to ANY member,
+    so a chain a~b~c puts a and c together even if a and c are far apart.
+    max_phash / max_dhash are the worst distances over the LINKED pairs
+    (pairs within the thresholds), not over every pair in the group.
+    """
+
     photo_ids: list[str]
     accounts: list[str]
     max_phash: int = 0
@@ -84,7 +92,11 @@ class NearDupIndex:
         return out
 
     def groups(self) -> list[DupGroup]:
-        """Connected near-duplicate groups (size >= 2), largest first."""
+        """Connected near-duplicate groups (size >= 2), largest first.
+
+        Single linkage (see DupGroup): chains can join photos that are not
+        near each other directly.
+        """
         n = len(self.records)
         parent = list(range(n))
 
