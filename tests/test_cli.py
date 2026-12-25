@@ -1,0 +1,41 @@
+import json
+
+from inatcheck.cli import main
+from fixtures import EDITS, synthetic_photo
+
+
+def _tree(tmp_path):
+    a = synthetic_photo(40)
+    (tmp_path / "alice").mkdir()
+    (tmp_path / "mallory").mkdir()
+    a.save(tmp_path / "alice" / "p1.jpg", quality=92)
+    EDITS["crop_5pct"](a).save(tmp_path / "mallory" / "q1.jpg", quality=70)
+    synthetic_photo(41).save(tmp_path / "alice" / "p2.png")
+    (tmp_path / "alice" / "notes.jpg").write_bytes(b"not an image")
+    return tmp_path
+
+
+def test_dups_text(tmp_path, capsys):
+    root = _tree(tmp_path)
+    assert main(["dups", str(root)]) == 0
+    out = capsys.readouterr().out
+    assert out.startswith("3 photos, 1 near-duplicate groups, 1 across accounts")
+    assert "ACROSS ACCOUNTS" in out
+    assert "alice/p1.jpg" in out and "mallory/q1.jpg" in out
+    assert "skipped 1 unreadable file(s)" in out
+
+
+def test_dups_json(tmp_path, capsys):
+    root = _tree(tmp_path)
+    assert main(["dups", str(root), "--json"]) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["photos"] == 3
+    assert data["skipped"] == ["alice/notes.jpg"]
+    (g,) = data["groups"]
+    assert g["cross_account"] is True
+    assert {p["account"] for p in g["photos"]} == {"alice", "mallory"}
+    assert all(len(p["phash"]) == 16 for p in g["photos"])
+
+
+def test_missing_folder(tmp_path, capsys):
+    assert main(["dups", str(tmp_path / "nope")]) == 2
