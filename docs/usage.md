@@ -4,7 +4,7 @@ Helps iNaturalist curators find photos that were probably copied from someone el
 
 It only reads. It never flags, comments or changes anything on iNaturalist; a curator looks at the reasons and decides.
 
-Early days: right now it finds near-duplicate photos in a folder (the same picture re-uploaded under different accounts, re-saved, resized or lightly cropped), and it can count the photo flags the public API shows for a search, along with how often a few simple checks fire on flagged and unflagged photos. An AI-image score and a ranked report come next.
+Early days: right now it finds near-duplicate photos in a folder (the same picture re-uploaded under different accounts, re-saved, resized or lightly cropped), and it can count the photo flags the public API shows for a search, along with how often a few simple checks fire on flagged and unflagged photos. It can also run an open AI-image detector on a folder of photos. A ranked report comes next.
 
 ## Try it
 
@@ -27,6 +27,15 @@ Reads observations with photos from the public API (newest first, 200 per page) 
 None of these is proof; they're reasons to look, and the census is how we find out whether they separate flagged photos from the rest at all. Add `--out census.json` to keep the list of flagged observation ids, with each photo's flags and checks.
 
 It sends at most one request per second, stops at 8,000 requests a day, waits and retries when the API says it's busy, and caches every answer in `./cache`, so running it again costs nothing. That also means a rerun shows the cached answers from the first run, not new observations: delete `./cache` (or point `--cache` at a new folder) to fetch fresh data. If the API or the network fails partway, it prints what it read so far and says where it stopped. No login. Photos that iNaturalist hides while a flag is open stay hidden: the tool never tries to fetch them another way.
+
+## AI-image score
+
+    pip install -r requirements-ai.txt
+    python -m inatcheck aiscore PHOTO_DIR
+
+Runs an open AI-image detector on your own computer (same folder layout as `dups`) and lists the photos it rates as likely AI-generated (`--threshold`, default 0.9). `--json` gives every photo's raw score. The default model is [Organika/sdxl-detector](https://huggingface.co/Organika/sdxl-detector) (CC BY-NC 3.0, non-commercial use only); transformers downloads it the first time. `--model` takes any other image-classification model whose labels say which class is AI and which is real, and `--revision` pins a version.
+
+Free detectors like this one are known to flag real photos, and they do worse on generators they weren't trained on. Treat the score as one hint among the others, never as the answer.
 
 ## How it works
 

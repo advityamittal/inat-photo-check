@@ -36,6 +36,8 @@ pip install -r requirements.txt
 python -m inatcheck dups ./photos                                      # near-duplicates, across accounts
 ```
 
+AI score (optional): `pip install -r requirements-ai.txt`, then `python -m inatcheck aiscore ./photos`.
+
 The rest of the code (downloading photos, the AI score, the measurements above) is landing here PR by PR. What's in so far: [docs/usage.md](docs/usage.md).
 
 ## How it works
