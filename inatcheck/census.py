@@ -15,7 +15,11 @@ counts:
 - photos whose copyright / AI flags are all resolved, split into visible
   again (useful as hard negatives: a curator looked and kept the photo) and
   still hidden;
-- observations and accounts with at least one copyright / AI photo flag.
+- observations and accounts with at least one copyright / AI photo flag;
+- how often each no-pixel check (inatcheck/signals.py) fires in each group
+  of photos: open AI flag, open copyright flag, all copyright/AI flags
+  resolved, and no copyright/AI flag at all. That is the first look at
+  whether a check separates flagged photos from the rest.
 Everything except the per-flag counts counts each photo once.
 """
 
@@ -23,9 +27,13 @@ from __future__ import annotations
 
 from collections import Counter
 
+from .signals import CHECKS, photo_reasons
+
 COPYRIGHT = "copyright infringement"
 AI_GENERATED = "artificially generated content"
 WATCHED = (COPYRIGHT, AI_GENERATED)
+GROUPS = ("open AI flag", "open copyright flag", "resolved copyright/AI flags", "no copyright/AI flag")
+SIGNAL_CODES = tuple(c.__name__ for c in CHECKS)
 PLACEHOLDERS = ("copyright-infringement-square.png", "artificially-generated-content-square.png")
 
 
@@ -43,6 +51,8 @@ def summarize(observations) -> dict:
         "observations": 0, "photos": 0, "photos_with_flags": 0, "placeholder_photos": 0,
         "photo_flags": Counter(), "observation_flags": Counter(),
         "open_watched_photos": 0, "resolved_watched_visible": 0, "resolved_watched_hidden": 0,
+        "group_photos": Counter(), "group_signals": Counter(),
+        "missing": Counter(),
         "first_id": None, "last_id": None, "observed_on_min": None, "observed_on_max": None,
     }
     flagged_obs: dict[int, dict] = {}
@@ -67,7 +77,13 @@ def summarize(observations) -> dict:
             kinds = [(_kind(f), bool(f.get("resolved"))) for f in flags]
             for kr in kinds:
                 s["photo_flags"][kr] += 1
+            reasons = [r.code for r in photo_reasons(o, p)]
+            _count_missing(s["missing"], o, p)
             watched = [r for k, r in kinds if k in WATCHED]
+            for group in _groups(kinds):
+                s["group_photos"][group] += 1
+                for code in reasons:
+                    s["group_signals"][(group, code)] += 1
             if not watched:
                 continue
             if not all(watched):
@@ -81,10 +97,32 @@ def summarize(observations) -> dict:
                 "photos": [],
             })
             rec["photos"].append({"photo_id": p.get("id"), "hidden": hidden,
-                                  "flags": [{"flag": k, "resolved": r} for k, r in kinds]})
+                                  "flags": [{"flag": k, "resolved": r} for k, r in kinds],
+                                  "signals": reasons})
     s["flagged_observations"] = sorted(flagged_obs.values(), key=lambda r: -(r["observation_id"] or 0))
     s["flagged_accounts"] = len({r["user_id"] for r in flagged_obs.values()})
     return s
+
+
+def _groups(kinds: list[tuple[str, bool]]) -> list[str]:
+    """The comparison groups a photo belongs to (one, or both open groups)."""
+    open_kinds = {k for k, r in kinds if k in WATCHED and not r}
+    out = [g for g, k in (("open AI flag", AI_GENERATED), ("open copyright flag", COPYRIGHT)) if k in open_kinds]
+    if out:
+        return out
+    if any(k in WATCHED for k, _ in kinds):
+        return ["resolved copyright/AI flags"]
+    return ["no copyright/AI flag"]
+
+
+def _count_missing(missing: Counter, o: dict, p: dict) -> None:
+    # A check can only fire when its data is there; count the gaps so a
+    # zero isn't mistaken for "never happens".
+    d = p.get("original_dimensions") or {}
+    user = o.get("user") or {}
+    missing["size"] += not (d.get("width") and d.get("height"))
+    missing["account created_at"] += not user.get("created_at")
+    missing["account observations_count"] += not isinstance(user.get("observations_count"), int)
 
 
 def format_summary(s: dict, query: dict | None = None) -> str:
@@ -113,7 +151,17 @@ def format_summary(s: dict, query: dict | None = None) -> str:
         "observation flags: " + (", ".join(
             f"{k} {'resolved' if r else 'unresolved'} {n}"
             for (k, r), n in sorted(s["observation_flags"].items())) or "none"),
+        "checks firing, by photo group (photos, % of the group):",
     ]
+    for group in GROUPS:
+        n = s["group_photos"].get(group, 0)
+        parts = []
+        for code in SIGNAL_CODES:
+            k = s["group_signals"].get((group, code), 0)
+            parts.append(f"{code} {k}" + (f" ({100 * k / n:.1f}%)" if n else ""))
+        lines.append(f"  {group} (n={n}): " + ", ".join(parts))
+    lines.append("photos missing data for a check: " + ", ".join(
+        f"{k} {s['missing'].get(k, 0)}" for k in ("size", "account created_at", "account observations_count")))
     return "\n".join(lines)
 
 
@@ -122,4 +170,5 @@ def to_json(s: dict) -> dict:
     out = dict(s)
     for key in ("photo_flags", "observation_flags"):
         out[key] = {f"{k}|{'resolved' if r else 'unresolved'}": n for (k, r), n in sorted(s[key].items())}
+    out["group_signals"] = {f"{g}|{c}": n for (g, c), n in sorted(s["group_signals"].items())}
     return out
