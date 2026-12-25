@@ -74,7 +74,7 @@ def cmd_dups(args: argparse.Namespace) -> int:
           f"{len(cross)} across accounts (phash <= {args.max_phash}, dhash <= {args.max_dhash})")
     for g in groups:
         tag = "ACROSS ACCOUNTS" if g.cross_account else "same account"
-        print(f"\n[{tag}] {len(g.photo_ids)} photos, worst distance phash {g.max_phash} / dhash {g.max_dhash}")
+        print(f"\n[{tag}] {len(g.photo_ids)} photos, worst linked pair phash {g.max_phash} / dhash {g.max_dhash}")
         for pid, acc in zip(g.photo_ids, g.accounts):
             print(f"  {acc:20s} {pid}")
     if skipped:

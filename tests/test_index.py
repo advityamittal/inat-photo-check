@@ -54,3 +54,35 @@ def test_thresholds_are_respected():
         _add(idx, "x", "u1", a)
         _add(idx, "y", "u2", crop)
         assert bool(idx.groups()) is expect, (max_p, max_d)
+
+
+def _bits(n):
+    """A 64-bit hash with the lowest n bits set (distance n from 0)."""
+    return (1 << n) - 1
+
+
+def test_one_close_hash_is_not_enough():
+    # Close on phash only, or on dhash only: not a near-duplicate.
+    idx = NearDupIndex(max_phash=10, max_dhash=12)
+    idx.add("p_only", "u1", 0, _bits(30))
+    idx.add("d_only", "u2", _bits(30), 0)
+    assert idx.query(0, 0) == []
+    idx.add("ref", "u3", 0, 0)
+    assert idx.pairs() == []
+    assert idx.groups() == []
+
+
+def test_group_reports_worst_linked_pair():
+    # a~b at (3, 5), b~c at (9, 2): the group's worst is (9, 5), and a and c
+    # (distance 12 / 7) are only joined through b (single linkage).
+    idx = NearDupIndex(max_phash=10, max_dhash=12)
+    a_p, a_d = 0, 0
+    b_p, b_d = _bits(3), _bits(5)
+    c_p, c_d = _bits(12), _bits(7)
+    idx.add("a", "u1", a_p, a_d)
+    idx.add("b", "u2", b_p, b_d)
+    idx.add("c", "u3", c_p, c_d)
+    assert [(i, j) for i, j, _, _ in idx.pairs()] == [(0, 1), (1, 2)]
+    (g,) = idx.groups()
+    assert sorted(g.photo_ids) == ["a", "b", "c"]
+    assert (g.max_phash, g.max_dhash) == (9, 5)
