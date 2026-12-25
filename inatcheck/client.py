@@ -11,6 +11,10 @@ needed. This client:
   Retry-After, else 5 s, 10 s, 20 s ...) and gives up after `max_retries`;
 - sends a User-Agent naming this tool and never sends credentials;
 - caches every JSON answer on disk, so re-running a check costs nothing.
+  Cache files are written to a temp file and then renamed, so a run that
+  is cut off (Ctrl-C, killed, disk full) never leaves a half-written one;
+  a cache file that can't be read anyway is treated as a miss and fetched
+  again.
 
 It only does GET requests. Photo downloads are not part of this module.
 """
@@ -19,6 +23,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import tempfile
 import time
 import urllib.error
 import urllib.parse
@@ -64,6 +70,21 @@ def urllib_transport(url: str, headers: dict, timeout: float) -> tuple[int, dict
         return e.code, dict(e.headers or {}), e.read() or b""
 
 
+def _write_atomic(path: Path, text: str) -> None:
+    """Write `text` to `path` so readers see the old file or the new one, never half."""
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w") as f:
+            f.write(text)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
 def _utc_day(now: float) -> str:
     return datetime.fromtimestamp(now, tz=timezone.utc).strftime("%Y-%m-%d")
 
@@ -107,7 +128,7 @@ class INatClient:
 
     def _count_request(self) -> None:
         n = self.used_today() + 1
-        self._usage_path.write_text(json.dumps({"day": _utc_day(self.clock()), "requests": n}))
+        _write_atomic(self._usage_path, json.dumps({"day": _utc_day(self.clock()), "requests": n}))
         self.requests_made += 1
 
     # --- requests -------------------------------------------------------
@@ -124,8 +145,13 @@ class INatClient:
         url = self.url(path, params)
         cf = self._cache_file(url)
         if use_cache and cf.exists():
-            self.cache_hits += 1
-            return json.loads(cf.read_text())["body"]
+            try:
+                body = json.loads(cf.read_text())["body"]
+            except (OSError, ValueError, KeyError, TypeError):
+                pass  # unreadable (e.g. cut off by an older version): fetch again
+            else:
+                self.cache_hits += 1
+                return body
         delay = 5.0
         for attempt in range(self.max_retries + 1):
             if self.used_today() >= self.daily_cap:
@@ -140,7 +166,7 @@ class INatClient:
                     data = json.loads(body)
                 except ValueError:
                     raise APIError(status, url, body[:500]) from None
-                cf.write_text(json.dumps({"url": url, "fetched_at": self.clock(), "body": data}))
+                _write_atomic(cf, json.dumps({"url": url, "fetched_at": self.clock(), "body": data}))
                 return data
             if status in RETRY_STATUSES and attempt < self.max_retries:
                 self.sleep(_retry_after(headers, delay))

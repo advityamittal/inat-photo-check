@@ -2,6 +2,7 @@ import json
 
 import pytest
 
+from inatcheck import client as client_mod
 from inatcheck.client import (APIError, BudgetExceeded, INatClient, USER_AGENT)
 
 
@@ -167,3 +168,56 @@ def test_iter_observations_stops_at_max_pages_and_caps_per_page(tmp_path):
     got = list(c.iter_observations({"per_page": 500}, max_pages=2))
     assert len(got) == 400
     assert all("per_page=200" in u for u, _ in api.calls)
+
+
+@pytest.mark.parametrize("damage", [
+    lambda text: text[:20],          # cut off mid-write by an older version
+    lambda text: "",                 # empty file
+    lambda text: json.dumps({"url": "x"}),  # valid JSON, no body
+])
+def test_unreadable_cache_file_is_fetched_again(tmp_path, damage):
+    ft = FakeTime()
+    api = FakeAPI([(200, {}, {"total_results": 7}), (200, {}, {"total_results": 8})])
+    c = _client(tmp_path, api, ft)
+    c.get("observations", {"id": 5})
+    (cf,) = (tmp_path / "api").iterdir()
+    cf.write_text(damage(cf.read_text()))
+    c2 = _client(tmp_path, api, ft)
+    assert c2.get("observations", {"id": 5}) == {"total_results": 8}
+    assert len(api.calls) == 2 and c2.cache_hits == 0
+    # the bad file was replaced by a good one
+    assert json.loads(cf.read_text())["body"] == {"total_results": 8}
+
+
+def test_a_write_cut_off_midway_leaves_no_cache_file(tmp_path, monkeypatch):
+    ft = FakeTime()
+    api = FakeAPI([(200, {}, {"ok": 1}), (200, {}, {"ok": 2})])
+    c = _client(tmp_path, api, ft)
+
+    real_replace = client_mod.os.replace
+
+    def interrupted(src, dst):
+        if "api" in str(dst):
+            raise KeyboardInterrupt  # Ctrl-C between writing the answer and renaming it
+        real_replace(src, dst)
+
+    monkeypatch.setattr(client_mod.os, "replace", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        c.get("x")
+    assert len(api.calls) == 1
+    # no half-written cache file and no temp file left behind
+    assert list((tmp_path / "api").iterdir()) == []
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["api", "usage.json"]
+    monkeypatch.undo()
+    assert c.get("x") == {"ok": 2}  # the rerun simply fetches it again
+    assert len(list((tmp_path / "api").iterdir())) == 1
+
+
+def test_usage_file_is_replaced_whole(tmp_path):
+    ft = FakeTime()
+    api = FakeAPI([(200, {}, {"i": i}) for i in range(2)])
+    c = _client(tmp_path, api, ft)
+    c.get("x", {"i": 0})
+    c.get("x", {"i": 1})
+    assert json.loads((tmp_path / "usage.json").read_text())["requests"] == 2
+    assert not [p for p in tmp_path.iterdir() if p.name.endswith(".tmp")]
