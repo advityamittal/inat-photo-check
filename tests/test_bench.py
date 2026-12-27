@@ -87,6 +87,15 @@ def test_thresholds_are_used():
     assert tight["thresholds"] == {"phash": 0, "dhash": 0}
 
 
+def test_found_needs_both_thresholds():
+    # Either hash alone being close isn't enough, as in dups: with one threshold
+    # wide open, the other one still decides.
+    dhash_only = _bench(6, max_phash=64, max_dhash=0).result()["edits"]
+    phash_only = _bench(6, max_phash=0, max_dhash=64).result()["edits"]
+    assert dhash_only["crop_5pct"]["found"] < 6
+    assert phash_only["crop_5pct"]["found"] < 6
+
+
 def test_originals_are_edited_upright():
     # A photo stored sideways with an EXIF rotation: the edits (crops) must be made
     # on the picture as shown, or the cropped copy is cut from the wrong sides.
@@ -142,6 +151,7 @@ def _tree(tmp_path):
     (tmp_path / "d" / "x").mkdir(parents=True)
     synthetic_photo(1).save(tmp_path / "d" / "x" / "1.jpg", quality=80)  # same picture as u1/1.jpg
     synthetic_photo(60).save(tmp_path / "d" / "x" / "60.png")
+    (tmp_path / "d" / "x" / "broken.jpg").write_bytes(b"not an image either")
     return tmp_path
 
 
@@ -149,7 +159,7 @@ def test_bench_command(tmp_path, capsys):
     root = _tree(tmp_path)
     assert cli.main(["bench", str(root / "o"), "--distractors", str(root / "d")]) == 0
     out = capsys.readouterr().out
-    assert "originals: 4 (from 4 accounts), distractors: 2, unreadable: 1" in out
+    assert "originals: 4 (from 4 accounts), distractors: 2, unreadable: 2" in out
     assert "different photos joined: 1 of 15 pairs" in out and "1 involving a distractor" in out
     assert "u1/1.jpg ~ distractor:x/1.jpg" in out
 
@@ -162,6 +172,14 @@ def test_bench_command_json(tmp_path, capsys):
     assert data["skipped"] == ["u0/broken.jpg"]
     assert set(data["edits"]) == set(EDITS) and data["edits"]["jpeg_q60"]["of"] == 4
     assert data["joined"] == []
+
+
+def test_an_unreadable_distractor_is_listed_as_one(tmp_path, capsys):
+    root = _tree(tmp_path)
+    assert cli.main(["bench", str(root / "o"), "--distractors", str(root / "d"), "--json"]) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["skipped"] == ["u0/broken.jpg", "distractor:x/broken.jpg"]
+    assert data["distractors"] == 2
 
 
 def test_bench_command_errors(tmp_path, capsys):

@@ -213,6 +213,19 @@ def test_aiscore_model_that_wont_load_exits_2_without_reading_photos(tmp_path, m
     assert calls == ["someone/detectr"]  # tried once, not once per photo
 
 
+@pytest.mark.parametrize("contents", ["only_unreadable", "empty"])
+def test_aiscore_model_that_wont_load_exits_2_even_with_nothing_to_score(tmp_path, monkeypatch, capsys, contents):
+    # The model is loaded before the folder is read, so a bad --model is reported
+    # even when no photo would ever reach the detector.
+    root = tmp_path / "photos"
+    (root / "alice").mkdir(parents=True)
+    if contents == "only_unreadable":
+        (root / "alice" / "broken.jpg").write_bytes(b"not an image")
+    _failing_transformers(monkeypatch, OSError("Can't load the configuration of 'someone/detectr'"))
+    assert cli.main(["aiscore", str(root), "--model", "someone/detectr"]) == 2
+    assert capsys.readouterr().err.startswith("couldn't load model someone/detectr: ")
+
+
 def test_aiscore_errors_while_scoring_are_not_counted_as_unreadable(tmp_path, monkeypatch):
     root = _tree(tmp_path)
 
