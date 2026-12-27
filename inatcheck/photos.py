@@ -25,6 +25,7 @@ What it fetches, and what it never does:
 
 from __future__ import annotations
 
+import csv
 import io
 import json
 import re
@@ -48,6 +49,11 @@ DEFAULT_HOURLY_BYTES = 1 * GB
 DEFAULT_DAILY_BYTES = 5 * GB
 MAX_HOURLY_BYTES = 5 * GB    # iNaturalist's stated limit per hour
 MAX_DAILY_BYTES = 24 * GB    # and per day
+
+ATTRIBUTION_FILE = "attribution.csv"
+ATTRIBUTION_FIELDS = ("file", "photo_id", "account_id", "observation_url", "photo_url", "license_code",
+                      "attribution")
+SITE = "https://www.inaturalist.org"
 
 _SQUARE = re.compile(r"/square\.(jpe?g|png|gif)$", re.IGNORECASE)
 
@@ -221,3 +227,48 @@ def photo_path(root: Path, obs: dict, photo: dict, url: str) -> Path:
     account = str((obs.get("user") or {}).get("id") or "-")
     ext = url.rsplit(".", 1)[-1].lower()
     return Path(root) / account / f"{photo.get('id')}.{ext}"
+
+
+def attribution_row(root: Path, obs: dict, photo: dict, dest: Path) -> dict:
+    """Who took the photo, under which licence, and where it came from."""
+    return {
+        "file": Path(dest).relative_to(root).as_posix(),
+        "photo_id": str(photo.get("id")),
+        "account_id": str((obs.get("user") or {}).get("id") or "-"),
+        "observation_url": f"{SITE}/observations/{obs.get('id')}",
+        "photo_url": f"{SITE}/photos/{photo.get('id')}",
+        "license_code": photo.get("license_code") or "",
+        "attribution": photo.get("attribution") or "",
+    }
+
+
+def update_attribution(root: Path, rows: list[dict]) -> int:
+    """Merge `rows` into PHOTO_DIR/attribution.csv (one row per file); return its row count.
+
+    Rows from earlier runs are kept, so photos fetched by different searches
+    stay listed; a file listed again gets this run's row.
+
+    A file re-saved by a spreadsheet (byte-order mark, CRLF line ends) reads
+    fine. One whose header has no `file` column raises csv.Error instead of
+    being overwritten, since rewriting it would drop every row in it.
+    """
+    path = Path(root) / ATTRIBUTION_FILE
+    merged: dict[str, dict] = {}
+    if path.exists():
+        with open(path, newline="", encoding="utf-8-sig") as f:  # -sig: skips Excel's BOM
+            reader = csv.DictReader(f)
+            if reader.fieldnames is not None and "file" not in reader.fieldnames:
+                raise csv.Error(f"{path.name} has no 'file' column (header: {reader.fieldnames})")
+            for r in reader:
+                if r.get("file"):
+                    merged[r["file"]] = {k: r.get(k) or "" for k in ATTRIBUTION_FIELDS}
+    for r in rows:
+        merged[r["file"]] = r
+    buf = io.StringIO()
+    w = csv.DictWriter(buf, fieldnames=ATTRIBUTION_FIELDS, lineterminator="\n")
+    w.writeheader()
+    for key in sorted(merged):
+        w.writerow(merged[key])
+    Path(root).mkdir(parents=True, exist_ok=True)
+    _write_atomic(path, buf.getvalue().encode("utf-8"))
+    return len(merged)
