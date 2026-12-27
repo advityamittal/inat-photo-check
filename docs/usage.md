@@ -45,6 +45,12 @@ Fills `PHOTO_DIR/<account id>/<photo id>.jpg` with the photos of the observation
 
 Only photos with a Creative Commons licence are downloaded, and only from iNaturalist's open-data bucket; photos iNaturalist is hiding while a flag is open are skipped, never fetched another way. Same politeness as the census (one request per second, API answers cached), plus a cap on photo data: 1 GB per hour and 5 GB per day, shared between runs and well under iNaturalist's 5 GB / 24 GB limits. Photos already in `PHOTO_DIR` aren't downloaded again. Each photo is listed in `PHOTO_DIR/attribution.csv` with its licence, its author line and its observation link, so you can credit it wherever you show it; columns you add to that file (notes, say) are kept on later runs. A photo that's gone or doesn't open as an image is skipped and counted; the run only stops at a cap, when the server stays busy or the network fails, or after 20 such photos in a row.
 
+## How good is the duplicate finder on my photos?
+
+    python -m inatcheck bench PHOTO_DIR --distractors OTHER_DIR
+
+Takes every photo in `PHOTO_DIR`, makes the kinds of copies people make (re-saved as a low-quality JPEG, shrunk to 240 px, cropped 2 to 20%, framed in white like a screenshot, made grey, mirrored) and counts how often each copy is still found next to its original, with a 95% interval. It also counts how often two different photos end up joined, and lists them: some of those turn out to be real duplicates already in the folder, so look before calling them mistakes. `--distractors` adds photos that shouldn't match anything (other photos of the same species work well). Nothing is written to disk, and `--max-phash` / `--max-dhash` show what looser or tighter thresholds would do.
+
 ## How it works
 
 Each photo gets two 64-bit perceptual hashes (a DCT hash and a difference hash). Two photos count as the same picture when both hashes are close (Hamming distance at most 10 and 12 by default; both are options). Re-encoding, resizing, brightness and grayscale barely move the hashes; small crops move them more, and large crops or mirrored copies aren't found by hashes at all.
