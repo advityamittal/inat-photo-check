@@ -20,12 +20,14 @@ Needs the extras in requirements-ai.txt. See inatcheck/aiscore.py.
 
 photos: downloads the visible, CC-licensed photos of the observations a
 search returns into PHOTO_DIR/<account id>/<photo id>.jpg, for dups and
-aiscore (read-only, polite, capped). See inatcheck/photos.py.
+aiscore (read-only, polite, capped), and lists each one with its licence and
+author in PHOTO_DIR/attribution.csv. See inatcheck/photos.py.
 """
 
 from __future__ import annotations
 
 import argparse
+import csv
 import http.client
 import json
 import sys
@@ -41,8 +43,8 @@ from .census import format_summary, summarize, to_json
 from .client import DEFAULT_DAILY_CAP, APIError, BudgetExceeded, INatClient
 from .hashing import hashes, to_hex
 from .index import DEFAULT_MAX_DHASH, DEFAULT_MAX_PHASH, NearDupIndex
-from .photos import (SIZES, MediaBudgetExceeded, MediaFetcher, PhotoUnavailable, photo_path, photo_url,
-                     skip_reason)
+from .photos import (ATTRIBUTION_FILE, SIZES, MediaBudgetExceeded, MediaFetcher, PhotoUnavailable,
+                     attribution_row, photo_path, photo_url, skip_reason, update_attribution)
 
 IMAGE_EXT = {".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".tif", ".tiff"}
 
@@ -191,6 +193,7 @@ def cmd_photos(args: argparse.Namespace) -> int:
     fetcher = make_fetcher(cache_dir=args.cache)
     observations = client.iter_observations(dict(_query(args), per_page=args.per_page), max_pages=args.pages)
     seen, skipped, stopped, full, in_a_row = 0, Counter(), None, False, 0
+    credits = []  # one row per photo in the folder, saved now or before
     try:
         for o, p in ((o, p) for o in observations for p in o.get("photos") or []):
             if fetcher.downloaded >= args.max_photos:
@@ -201,9 +204,11 @@ def cmd_photos(args: argparse.Namespace) -> int:
             if url is None:
                 skipped[skip_reason(p) or "other host or url"] += 1
                 continue
+            dest = photo_path(root, o, p, url)
             try:
-                if not fetcher.fetch(url, photo_path(root, o, p, url)):
+                if not fetcher.fetch(url, dest):
                     skipped["already downloaded"] += 1
+                credits.append(attribution_row(root, o, p, dest))
                 in_a_row = 0  # saved now or before: either way the run isn't stuck
             except PhotoUnavailable as e:  # this photo only: count it and go on
                 skipped[e.reason] += 1
@@ -215,6 +220,12 @@ def cmd_photos(args: argparse.Namespace) -> int:
         stopped = str(e)
     except (APIError, OSError, http.client.HTTPException) as e:
         stopped = f"{type(e).__name__}: {e}"
+    listed = credit_error = None
+    if credits:
+        try:
+            listed = update_attribution(root, credits)
+        except (OSError, csv.Error, UnicodeDecodeError) as e:  # never lose the run's summary over it
+            credit_error = f"{type(e).__name__}: {e}"
     hour_b, day_b = fetcher.used()
     print(f"photos seen: {seen}, downloaded: {fetcher.downloaded} ({fetcher.bytes_downloaded / 1e6:.1f} MB) "
           f"into {root}")
@@ -222,6 +233,10 @@ def cmd_photos(args: argparse.Namespace) -> int:
         print("not downloaded: " + ", ".join(f"{k} {n}" for k, n in sorted(skipped.items())))
     print(f"requests: {client.requests_made} new API, {client.cache_hits} API from cache; "
           f"photo data this hour {hour_b / 1e6:.1f} MB, today {day_b / 1e6:.1f} MB (UTC)")
+    if listed is not None:
+        print(f"credits: {listed} photos listed in {root / ATTRIBUTION_FILE}")
+    if credit_error:
+        print(f"credits: couldn't update {root / ATTRIBUTION_FILE}, left it as it was ({credit_error})")
     if full:
         print(f"stopped at --max-photos {args.max_photos}")
     if stopped:

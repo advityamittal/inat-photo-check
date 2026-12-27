@@ -1,5 +1,6 @@
 """Photo downloads with a fake transport (no network, synthetic images)."""
 
+import csv
 import io
 import json
 
@@ -7,8 +8,9 @@ import pytest
 
 from inatcheck import cli
 from inatcheck.client import APIError, INatClient
-from inatcheck.photos import (DEFAULT_DAILY_BYTES, MediaBudgetExceeded, MediaFetcher, PhotoUnavailable,
-                              photo_path, photo_url, skip_reason)
+from inatcheck.photos import (ATTRIBUTION_FIELDS, DEFAULT_DAILY_BYTES, MediaBudgetExceeded, MediaFetcher,
+                              PhotoUnavailable, attribution_row, photo_path, photo_url, skip_reason,
+                              update_attribution)
 from fixtures import synthetic_photo
 
 BUCKET = "https://inaturalist-open-data.s3.amazonaws.com/photos/{}/square.{}"
@@ -402,3 +404,159 @@ def test_the_stop_line_says_why_the_last_photo_failed(tmp_path, monkeypatch, cap
     monkeypatch.setattr(cli, "MAX_UNAVAILABLE_IN_A_ROW", 3)
     assert cli.main(["photos", str(tmp_path / "p"), "--cache", str(tmp_path / "c")]) == 3
     assert "(last: not an image, HTTP 200 for" in capsys.readouterr().out
+
+
+# --- credits ------------------------------------------------------------------
+
+def _credits(root):
+    with open(root / "attribution.csv", newline="", encoding="utf-8") as f:
+        return list(csv.DictReader(f))
+
+
+def test_attribution_row_says_who_which_licence_and_where(tmp_path):
+    p = dict(photo(7, licence="cc-by"), attribution="(c) Ana Lopes, some rights reserved (CC BY)")
+    o = {"id": 99, "user": {"id": 42}}
+    row = attribution_row(tmp_path, o, p, tmp_path / "42" / "7.jpg")
+    assert row == {"file": "42/7.jpg", "photo_id": "7", "account_id": "42",
+                   "observation_url": "https://www.inaturalist.org/observations/99",
+                   "photo_url": "https://www.inaturalist.org/photos/7",
+                   "license_code": "cc-by", "attribution": "(c) Ana Lopes, some rights reserved (CC BY)"}
+    assert tuple(row) == ATTRIBUTION_FIELDS
+
+
+def test_photos_command_writes_credits_for_every_photo_it_has(tmp_path, monkeypatch, capsys):
+    obs, files = _observations()
+    obs[0]["photos"][0]["attribution"] = "(c) Zoë, some rights reserved (CC BY-NC)"  # non-ASCII on purpose
+    _wire(monkeypatch, obs, files, FakeTime())
+    out_dir = tmp_path / "photos"
+    args = ["photos", str(out_dir), "--cache", str(tmp_path / "cache")]
+    assert cli.main(args) == 0
+    assert f"credits: 2 photos listed in {out_dir / 'attribution.csv'}" in capsys.readouterr().out
+    rows = _credits(out_dir)
+    assert [(r["file"], r["observation_url"]) for r in rows] == [
+        ("1/301.jpg", "https://www.inaturalist.org/observations/30"),
+        ("2/292.jpg", "https://www.inaturalist.org/observations/29")]
+    assert rows[0]["attribution"] == "(c) Zoë, some rights reserved (CC BY-NC)"
+    # skipped photos (hidden, not CC, other host) are not listed; dups ignores the file
+    assert cli.main(["dups", str(out_dir)]) == 0
+    assert capsys.readouterr().out.startswith("2 photos,")
+
+
+def test_credits_are_kept_across_runs_and_backfilled(tmp_path, monkeypatch, capsys):
+    obs, files = _observations()
+    _, cdn = _wire(monkeypatch, obs, files, FakeTime())
+    out_dir = tmp_path / "photos"
+    assert cli.main(["photos", str(out_dir), "--cache", str(tmp_path / "c1")]) == 0
+    # a folder filled before credits existed: the file is gone, the photos aren't
+    (out_dir / "attribution.csv").unlink()
+    # a second search over the same folder that only returns the first observation
+    monkeypatch.setattr(cli, "make_client", lambda **kw: INatClient(
+        transport=lambda u, h, t: (200, {}, json.dumps({"results": obs[:1]}).encode()),
+        clock=FakeTime().clock, sleep=lambda s: None, **kw))
+    assert cli.main(["photos", str(out_dir), "--cache", str(tmp_path / "c2")]) == 0
+    assert [r["file"] for r in _credits(out_dir)] == ["1/301.jpg"]  # already on disk, still credited
+    assert len(cdn.calls) == 2  # nothing downloaded again
+    # and the first search again: rows from both runs, one per file
+    monkeypatch.setattr(cli, "make_client", lambda **kw: INatClient(
+        transport=lambda u, h, t: (200, {}, json.dumps({"results": obs}).encode()),
+        clock=FakeTime().clock, sleep=lambda s: None, **kw))
+    assert cli.main(["photos", str(out_dir), "--cache", str(tmp_path / "c3")]) == 0
+    assert [r["file"] for r in _credits(out_dir)] == ["1/301.jpg", "2/292.jpg"]
+
+
+def test_update_attribution_merges_by_file_and_replaces_the_old_row(tmp_path):
+    def row(f, who):
+        return {"file": f, "photo_id": f[2], "account_id": "1", "observation_url": "o", "photo_url": "p",
+                "license_code": "cc0", "attribution": who}
+    assert update_attribution(tmp_path, [row("1/5.jpg", "old"), row("1/3.jpg", "x")]) == 2
+    assert update_attribution(tmp_path, [row("1/5.jpg", "new"), row("1/4.jpg", "y")]) == 3
+    assert [(r["file"], r["attribution"]) for r in _credits(tmp_path)] == [
+        ("1/3.jpg", "x"), ("1/4.jpg", "y"), ("1/5.jpg", "new")]
+
+
+def test_credits_are_written_when_the_run_stops_early(tmp_path, monkeypatch, capsys):
+    obs, files = _observations()
+    _wire(monkeypatch, obs, files, FakeTime(), hourly_bytes=1)
+    rc = cli.main(["photos", str(tmp_path / "p"), "--cache", str(tmp_path / "c")])
+    out = capsys.readouterr().out
+    assert rc == 3 and "credits: 1 photos listed" in out
+    assert [r["file"] for r in _credits(tmp_path / "p")] == ["1/301.jpg"]
+
+
+def test_no_photos_means_no_credits_file(tmp_path, monkeypatch, capsys):
+    obs, files = _observations()
+    _wire(monkeypatch, obs, {}, FakeTime())  # every CC photo is gone
+    assert cli.main(["photos", str(tmp_path / "p"), "--cache", str(tmp_path / "c")]) == 0
+    assert "credits:" not in capsys.readouterr().out
+    assert not (tmp_path / "p" / "attribution.csv").exists()
+
+
+def test_an_unreadable_credits_file_is_left_alone_and_the_summary_still_prints(tmp_path, monkeypatch, capsys):
+    obs, files = _observations()
+    _wire(monkeypatch, obs, files, FakeTime())
+    out_dir = tmp_path / "p"
+    out_dir.mkdir()
+    bad = b"file,photo_id\n\xff\xfe not utf-8\n"
+    (out_dir / "attribution.csv").write_bytes(bad)
+    assert cli.main(["photos", str(out_dir), "--cache", str(tmp_path / "c")]) == 0
+    out = capsys.readouterr().out
+    assert "photos seen: 5, downloaded: 2" in out
+    assert "credits: couldn't update" in out and "UnicodeDecodeError" in out
+    assert (out_dir / "attribution.csv").read_bytes() == bad
+
+
+def test_a_credits_file_saved_by_a_spreadsheet_keeps_its_rows(tmp_path):
+    def row(f):
+        return {"file": f, "photo_id": f[2], "account_id": "1", "observation_url": "o", "photo_url": "p",
+                "license_code": "cc-by", "attribution": "(c) Zoë"}
+    assert update_attribution(tmp_path, [row("1/3.jpg"), row("1/4.jpg"), row("1/5.jpg")]) == 3
+    path = tmp_path / "attribution.csv"
+    # what Excel's "CSV UTF-8" gives back: a byte-order mark and CRLF line ends
+    path.write_bytes(b"\xef\xbb\xbf" + path.read_bytes().replace(b"\n", b"\r\n"))
+    assert update_attribution(tmp_path, [row("1/6.jpg")]) == 4
+    rows = _credits(tmp_path)
+    assert [r["file"] for r in rows] == ["1/3.jpg", "1/4.jpg", "1/5.jpg", "1/6.jpg"]
+    assert rows[0]["attribution"] == "(c) Zoë"
+    assert not path.read_bytes().startswith(b"\xef\xbb\xbf")  # written back as plain UTF-8
+
+
+def test_a_csv_without_a_file_column_is_left_alone(tmp_path, monkeypatch, capsys):
+    obs, files = _observations()
+    _wire(monkeypatch, obs, files, FakeTime())
+    out_dir = tmp_path / "p"
+    out_dir.mkdir()
+    foreign = b"name,licence\r\nAna,cc-by\r\nBo,cc0\r\n"  # someone else's attribution.csv
+    (out_dir / "attribution.csv").write_bytes(foreign)
+    assert cli.main(["photos", str(out_dir), "--cache", str(tmp_path / "c")]) == 0
+    out = capsys.readouterr().out
+    assert "photos seen: 5, downloaded: 2" in out
+    assert "credits: couldn't update" in out and "no 'file' column" in out
+    assert (out_dir / "attribution.csv").read_bytes() == foreign
+
+
+def test_an_empty_credits_file_is_simply_rewritten(tmp_path):
+    (tmp_path / "attribution.csv").write_bytes(b"")
+    row = {"file": "1/3.jpg", "photo_id": "3", "account_id": "1", "observation_url": "o", "photo_url": "p",
+           "license_code": "cc0", "attribution": ""}
+    assert update_attribution(tmp_path, [row]) == 1
+    assert [r["file"] for r in _credits(tmp_path)] == ["1/3.jpg"]
+
+
+def test_a_cut_off_credits_write_leaves_the_old_file(tmp_path, monkeypatch):
+    from inatcheck import client as client_mod
+    row = {"file": "1/3.jpg", "photo_id": "3", "account_id": "1", "observation_url": "o", "photo_url": "p",
+           "license_code": "cc0", "attribution": ""}
+    update_attribution(tmp_path, [row])
+    before = (tmp_path / "attribution.csv").read_bytes()
+    real_replace = client_mod.os.replace
+
+    def interrupted(src, dst):
+        if str(dst).endswith("attribution.csv"):
+            raise KeyboardInterrupt  # Ctrl-C between writing the new file and renaming it
+        real_replace(src, dst)
+
+    monkeypatch.setattr(client_mod.os, "replace", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        update_attribution(tmp_path, [dict(row, file="1/4.jpg")])
+    assert (tmp_path / "attribution.csv").read_bytes() == before
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["attribution.csv"]  # no temp file left
