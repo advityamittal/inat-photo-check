@@ -251,21 +251,30 @@ def update_attribution(root: Path, rows: list[dict]) -> int:
     A file re-saved by a spreadsheet (byte-order mark, CRLF line ends) reads
     fine. One whose header has no `file` column raises csv.Error instead of
     being overwritten, since rewriting it would drop every row in it.
+
+    Columns someone added (notes, say) are kept after ours, with their
+    values, also for a file this run lists again; new files get them empty.
+    A file with nothing but blank lines counts as empty.
     """
     path = Path(root) / ATTRIBUTION_FILE
     merged: dict[str, dict] = {}
+    extra: list[str] = []
     if path.exists():
         with open(path, newline="", encoding="utf-8-sig") as f:  # -sig: skips Excel's BOM
-            reader = csv.DictReader(f)
-            if reader.fieldnames is not None and "file" not in reader.fieldnames:
+            text = f.read()
+        if text.strip():
+            reader = csv.DictReader(io.StringIO(text.lstrip("\r\n")))  # blank lines above the header
+            if reader.fieldnames is None or "file" not in reader.fieldnames:
                 raise csv.Error(f"{path.name} has no 'file' column (header: {reader.fieldnames})")
+            extra = list(dict.fromkeys(k for k in reader.fieldnames if k not in ATTRIBUTION_FIELDS))
             for r in reader:
                 if r.get("file"):
-                    merged[r["file"]] = {k: r.get(k) or "" for k in ATTRIBUTION_FIELDS}
+                    merged[r["file"]] = {k: r.get(k) or "" for k in (*ATTRIBUTION_FIELDS, *extra)}
     for r in rows:
-        merged[r["file"]] = r
+        old = merged.get(r["file"], {})
+        merged[r["file"]] = dict(r, **{k: old.get(k, "") for k in extra})
     buf = io.StringIO()
-    w = csv.DictWriter(buf, fieldnames=ATTRIBUTION_FIELDS, lineterminator="\n")
+    w = csv.DictWriter(buf, fieldnames=(*ATTRIBUTION_FIELDS, *extra), lineterminator="\n")
     w.writeheader()
     for key in sorted(merged):
         w.writerow(merged[key])

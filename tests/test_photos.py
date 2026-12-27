@@ -560,3 +560,48 @@ def test_a_cut_off_credits_write_leaves_the_old_file(tmp_path, monkeypatch):
         update_attribution(tmp_path, [dict(row, file="1/4.jpg")])
     assert (tmp_path / "attribution.csv").read_bytes() == before
     assert sorted(p.name for p in tmp_path.iterdir()) == ["attribution.csv"]  # no temp file left
+
+
+def _row(f, who=""):
+    return {"file": f, "photo_id": f.split("/")[1].split(".")[0], "account_id": "1", "observation_url": "o",
+            "photo_url": "p", "license_code": "cc0", "attribution": who}
+
+
+def test_a_column_someone_added_is_kept_with_its_values(tmp_path):
+    update_attribution(tmp_path, [_row("1/3.jpg"), _row("1/4.jpg")])
+    path = tmp_path / "attribution.csv"
+    lines = path.read_text().splitlines()
+    lines[0] += ",notes"
+    lines[1] += ",used in slide 3"
+    lines[2] += ","
+    path.write_text("\n".join(lines) + "\n")
+    assert update_attribution(tmp_path, [_row("1/5.jpg")]) == 3
+    rows = _credits(tmp_path)
+    assert list(rows[0]) == [*ATTRIBUTION_FIELDS, "notes"]
+    assert [(r["file"], r["notes"]) for r in rows] == [("1/3.jpg", "used in slide 3"), ("1/4.jpg", ""),
+                                                       ("1/5.jpg", "")]
+
+
+def test_a_file_listed_again_keeps_its_note(tmp_path):
+    path = tmp_path / "attribution.csv"
+    path.write_text("notes,file,photo_id,attribution,keep\nmine!,1/3.jpg,3,old,x\n")  # their own column order
+    assert update_attribution(tmp_path, [_row("1/3.jpg", "new")]) == 1
+    (r,) = _credits(tmp_path)
+    assert (r["attribution"], r["notes"], r["keep"]) == ("new", "mine!", "x")
+    assert list(r) == [*ATTRIBUTION_FIELDS, "notes", "keep"]  # ours first, theirs after, in their order
+
+
+@pytest.mark.parametrize("blank", [b"\r\n\r\n", b"\n", b"  \n\t\n"])
+def test_a_file_of_blank_lines_counts_as_empty(tmp_path, blank):
+    (tmp_path / "attribution.csv").write_bytes(blank)
+    assert update_attribution(tmp_path, [_row("1/3.jpg")]) == 1
+    assert [r["file"] for r in _credits(tmp_path)] == ["1/3.jpg"]
+
+
+def test_blank_lines_above_the_header_dont_lose_rows(tmp_path):
+    update_attribution(tmp_path, [_row("1/3.jpg", "a"), _row("1/4.jpg", "b")])
+    path = tmp_path / "attribution.csv"
+    path.write_bytes(b"\r\n\r\n" + path.read_bytes())
+    assert update_attribution(tmp_path, [_row("1/5.jpg")]) == 3
+    assert [(r["file"], r["attribution"]) for r in _credits(tmp_path)] == [
+        ("1/3.jpg", "a"), ("1/4.jpg", "b"), ("1/5.jpg", "")]
