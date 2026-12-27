@@ -4,6 +4,7 @@
     python -m inatcheck census [--cache DIR] [--pages N] [filters] [--out FILE] [--json]
     python -m inatcheck aiscore PHOTO_DIR [--model ID] [--revision REV] [--threshold X] [--json]
     python -m inatcheck photos PHOTO_DIR [--cache DIR] [--pages N] [filters] [--size S] [--max-photos N]
+    python -m inatcheck bench PHOTO_DIR [--distractors DIR] [--max-phash N] [--max-dhash N] [--json]
 
 dups: near-duplicate photos in a local folder. PHOTO_DIR holds one
 sub-folder per account, each with that account's photos
@@ -22,6 +23,10 @@ photos: downloads the visible, CC-licensed photos of the observations a
 search returns into PHOTO_DIR/<account id>/<photo id>.jpg, for dups and
 aiscore (read-only, polite, capped), and lists each one with its licence and
 author in PHOTO_DIR/attribution.csv. See inatcheck/photos.py.
+
+bench: measures the near-duplicate finder on the photos in a folder: edits
+each one the ways copies usually are and counts how often the copy is found
+again, and how often different photos are joined. See inatcheck/bench.py.
 """
 
 from __future__ import annotations
@@ -39,6 +44,7 @@ from PIL import Image, UnidentifiedImageError
 from . import __version__
 from .aiscore import (DEFAULT_MODEL, DEFAULT_THRESHOLD, Detector, MissingExtras, ModelLoadError,
                       UnknownLabels)
+from .bench import Bench, format_result
 from .census import format_summary, summarize, to_json
 from .client import DEFAULT_DAILY_CAP, APIError, BudgetExceeded, INatClient
 from .hashing import hashes, to_hex
@@ -154,6 +160,37 @@ def cmd_aiscore(args: argparse.Namespace) -> int:
         print("\n" + detector.reason(flagged[0]["ai_probability"]).text)
     if skipped:
         print(f"\nskipped {len(skipped)} unreadable file(s)")
+    return 0
+
+
+def cmd_bench(args: argparse.Namespace) -> int:
+    root = Path(args.photo_dir)
+    bench = Bench(max_phash=args.max_phash, max_dhash=args.max_dhash)
+    sources = [(root, bench.add_original, "")]
+    if args.distractors:  # their ids get a prefix so they can't clash with the originals'
+        sources.append((Path(args.distractors), bench.add_distractor, "distractor:"))
+    for folder, _, _ in sources:
+        if not folder.is_dir():
+            print(f"not a folder: {folder}", file=sys.stderr)
+            return 2
+    skipped = []
+    for folder, add, prefix in sources:
+        for account, photo_id, path in iter_photos(folder):
+            try:
+                img = open_image(path)
+            except (UnidentifiedImageError, OSError):
+                skipped.append(prefix + photo_id)
+                continue
+            with img:
+                add(prefix + photo_id, account, img)
+    if not bench.originals:
+        print(f"no readable photos in {root}", file=sys.stderr)
+        return 2
+    result = bench.result()
+    if args.json:
+        print(json.dumps(dict(result, skipped=skipped), indent=2))
+    else:
+        print(format_result(result, skipped=len(skipped)))
     return 0
 
 
@@ -312,5 +349,12 @@ def main(argv: list[str] | None = None) -> int:
     for name, help_text in CENSUS_FILTERS.items():
         ph.add_argument("--" + name.replace("_", "-"), dest=name, help=help_text)
     ph.set_defaults(func=cmd_photos)
+    b = sub.add_parser("bench", help="measure the near-duplicate finder on photos in a local folder")
+    b.add_argument("photo_dir", help="the originals: PHOTO_DIR/<account>/<photo>.jpg")
+    b.add_argument("--distractors", help="more photos (same layout) that should NOT match the originals")
+    b.add_argument("--max-phash", type=int, default=DEFAULT_MAX_PHASH)
+    b.add_argument("--max-dhash", type=int, default=DEFAULT_MAX_DHASH)
+    b.add_argument("--json", action="store_true", help="every number and every joined pair")
+    b.set_defaults(func=cmd_bench)
     args = ap.parse_args(argv)
     return args.func(args)
