@@ -45,6 +45,8 @@ Fills `PHOTO_DIR/<account id>/<photo id>.jpg` with the photos of the observation
 
 Only photos with a Creative Commons licence are downloaded, and only from iNaturalist's open-data bucket; photos iNaturalist is hiding while a flag is open are skipped, never fetched another way. Same politeness as the census (one request per second, API answers cached), plus a cap on photo data: 1 GB per hour and 5 GB per day, shared between runs and well under iNaturalist's 5 GB / 24 GB limits. Photos already in `PHOTO_DIR` aren't downloaded again. Each photo is listed in `PHOTO_DIR/attribution.csv` with its licence, its author line and its observation link, so you can credit it wherever you show it; columns you add to that file (notes, say) are kept on later runs. A photo that's gone or doesn't open as an image is skipped and counted; the run only stops at a cap, when the server stays busy or the network fails, or after 20 such photos in a row.
 
+The newest photos of a long window all come from its last few days. To spread a sample over the whole window, add `--every-days N`: it searches every Nth upload day from `--created-d1` to `--created-d2` on its own (oldest first, `--pages` per day), and `--per-day` caps how many photos each day gives. The summary says how many days it got to and how many photos each one gave.
+
 ## How good is the duplicate finder on my photos?
 
     python -m inatcheck bench PHOTO_DIR --distractors OTHER_DIR
@@ -53,7 +55,8 @@ Takes every photo in `PHOTO_DIR`, makes the kinds of copies people make (re-save
 
 ## How often does the AI detector get real photos wrong?
 
-    python -m inatcheck photos ./real --created-d2 2021-12-31 --max-photos 500
+    python -m inatcheck photos ./real --created-d1 2019-01-01 --created-d2 2021-12-31 \
+        --every-days 30 --pages 1 --per-day 14 --max-photos 520
     python -m inatcheck aibench ./real
 
 Point it at a folder of photos you know are real (photos uploaded before 2022, when AI image generators weren't common yet, are a fair bet) and it counts how many the detector rates as likely AI anyway, once for the whole photo and once for a centre crop (the middle half of the width and height, `--crop` to change it), with 95% intervals. Crops matter because that's where these detectors tend to go wrong. It also prints how the scores spread out, so you can see what a different `--threshold` would do without running it again. Takes the same `--model` and `--revision` as `aiscore`; nothing is written to disk.
