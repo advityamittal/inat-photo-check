@@ -1,8 +1,10 @@
 import pytest
 from PIL import Image
 
-from inatcheck.hashing import dhash, from_hex, hamming, hashes, phash, to_hex
-from fixtures import EDITS, crop_frac, synthetic_photo
+import numpy as np
+
+from inatcheck.hashing import dhash, from_hex, hamming, hashes, phash, to_8bit, to_hex
+from fixtures import EDITS, crop_frac, sixteen_bit, synthetic_photo
 
 SEEDS = range(12)
 
@@ -83,3 +85,36 @@ def test_known_limits_large_crop_and_mirror_are_missed():
     mirror = img.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
     assert hamming(phash(img), phash(big_crop)) > 10 or hamming(dhash(img), dhash(big_crop)) > 12
     assert hamming(phash(img), phash(mirror)) > 10
+
+
+def test_a_16_bit_copy_hashes_like_the_8_bit_picture():
+    # Pillow's own conversion clips 16-bit values to white; the hash must not.
+    img = synthetic_photo(3)
+    copy = sixteen_bit(img)
+    assert copy.mode == "I;16"
+    assert hashes(copy) == hashes(img.convert("L"))
+    assert hamming(phash(copy), phash(img)) <= 4 and hamming(dhash(copy), dhash(img)) <= 4
+
+
+def test_to_8bit_scales_each_high_bit_depth_mode():
+    gray = np.asarray(synthetic_photo(4).convert("L"))
+    as_int = Image.fromarray(gray.astype(np.int32) * 257)             # mode I, 16-bit range
+    as_float = Image.fromarray(gray.astype(np.float32) / 255)          # mode F, 0..1
+    small_int = Image.fromarray(gray.astype(np.int32))                 # mode I, already 0..255
+    for im in (sixteen_bit(synthetic_photo(4)), as_int, as_float, small_int):
+        out = to_8bit(im)
+        assert out.mode == "L", im.mode
+        assert np.abs(np.asarray(out, dtype=int) - gray).max() <= 1, im.mode
+
+
+def test_to_8bit_leaves_8_bit_images_alone():
+    for im in (synthetic_photo(5), synthetic_photo(5).convert("L"), synthetic_photo(5).convert("P")):
+        assert to_8bit(im) is im
+
+
+def test_to_8bit_edge_values():
+    # past 16 bits: clipped to white, not wrapped round to dark
+    hot = to_8bit(Image.fromarray(np.array([[0, 70_000]], dtype=np.int32)))
+    assert list(np.asarray(hot)[0]) == [0, 255]
+    # only "F" within 0..1 is stretched; an int image of 0s and 1s stays dark
+    assert list(np.asarray(to_8bit(Image.fromarray(np.array([[0, 1]], dtype=np.int32))))[0]) == [0, 1]

@@ -6,13 +6,14 @@ import json
 import sys
 import types
 
+import numpy as np
 import pytest
 from PIL import Image
 
 from inatcheck import cli
 from inatcheck.aiscore import (DEFAULT_THRESHOLD, Detector, MissingExtras, ModelLoadError,
                                UnknownLabels, ai_probability, ai_score_reason)
-from fixtures import synthetic_photo
+from fixtures import sixteen_bit, synthetic_photo
 
 
 def preds(**scores):
@@ -73,6 +74,20 @@ def test_detector_sees_an_upright_rgb_image():
     assert d.score(Image.open(buf)) == pytest.approx(0.25)
     assert d.score(Image.new("LA", (10, 10))) == pytest.approx(0.25)
     assert seen == [("RGB", (64, 48)), ("RGB", (10, 10))]
+
+
+def test_detector_sees_a_16_bit_photo_as_the_picture():
+    seen = []
+
+    def classify(img):
+        seen.append(img)
+        return preds(artificial=0.5, human=0.5)
+
+    img = synthetic_photo(6, (64, 48))
+    Detector(classify=classify).score(sixteen_bit(img))
+    (shown,) = seen
+    assert shown.mode == "RGB"
+    assert np.array_equal(np.asarray(shown), np.asarray(img.convert("L").convert("RGB")))  # not clipped to white
 
 
 def test_missing_transformers_gives_a_plain_message(monkeypatch):

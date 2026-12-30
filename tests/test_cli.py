@@ -1,7 +1,7 @@
 import json
 
 from inatcheck.cli import main
-from fixtures import EDITS, synthetic_photo
+from fixtures import EDITS, sixteen_bit, synthetic_photo
 
 
 def _tree(tmp_path):
@@ -39,3 +39,14 @@ def test_dups_json(tmp_path, capsys):
 
 def test_missing_folder(tmp_path, capsys):
     assert main(["dups", str(tmp_path / "nope")]) == 2
+
+
+def test_a_16_bit_copy_joins_its_8_bit_original(tmp_path, capsys):
+    (tmp_path / "alice").mkdir()
+    (tmp_path / "trudy").mkdir()
+    synthetic_photo(42).save(tmp_path / "alice" / "p.jpg", quality=92)
+    sixteen_bit(synthetic_photo(42)).save(tmp_path / "trudy" / "t.png")
+    synthetic_photo(43).save(tmp_path / "trudy" / "other.png")
+    assert main(["dups", str(tmp_path), "--json"]) == 0
+    (g,) = json.loads(capsys.readouterr().out)["groups"]
+    assert sorted(p["id"] for p in g["photos"]) == ["alice/p.jpg", "trudy/t.png"]
