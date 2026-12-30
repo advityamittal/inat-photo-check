@@ -51,6 +51,13 @@ Only photos with a Creative Commons licence are downloaded, and only from iNatur
 
 Takes every photo in `PHOTO_DIR`, makes the kinds of copies people make (re-saved as a low-quality JPEG, shrunk to 240 px, cropped 2 to 20%, framed in white like a screenshot, made grey, mirrored) and counts how often each copy is still found next to its original, with a 95% interval. It also counts how often two different photos end up joined, and lists them: some of those turn out to be real duplicates already in the folder, so look before calling them mistakes. `--distractors` adds photos that shouldn't match anything (other photos of the same species work well). Nothing is written to disk, and `--max-phash` / `--max-dhash` show what looser or tighter thresholds would do.
 
+## How often does the AI detector get real photos wrong?
+
+    python -m inatcheck photos ./real --created-d2 2021-12-31 --max-photos 500
+    python -m inatcheck aibench ./real
+
+Point it at a folder of photos you know are real (photos uploaded before 2022, when AI image generators weren't common yet, are a fair bet) and it counts how many the detector rates as likely AI anyway, once for the whole photo and once for a centre crop (the middle half of the width and height, `--crop` to change it), with 95% intervals. Crops matter because that's where these detectors tend to go wrong. It also prints how the scores spread out, so you can see what a different `--threshold` would do without running it again. Takes the same `--model` and `--revision` as `aiscore`; nothing is written to disk.
+
 ## How it works
 
 Each photo gets two 64-bit perceptual hashes (a DCT hash and a difference hash). Two photos count as the same picture when both hashes are close (Hamming distance at most 10 and 12 by default; both are options). Re-encoding, resizing, brightness and grayscale barely move the hashes; small crops move them more, and large crops or mirrored copies aren't found by hashes at all.

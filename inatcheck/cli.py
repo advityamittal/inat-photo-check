@@ -5,6 +5,7 @@
     python -m inatcheck aiscore PHOTO_DIR [--model ID] [--revision REV] [--threshold X] [--json]
     python -m inatcheck photos PHOTO_DIR [--cache DIR] [--pages N] [filters] [--size S] [--max-photos N]
     python -m inatcheck bench PHOTO_DIR [--distractors DIR] [--max-phash N] [--max-dhash N] [--json]
+    python -m inatcheck aibench PHOTO_DIR [--model ID] [--revision REV] [--threshold X] [--crop F] [--json]
 
 dups: near-duplicate photos in a local folder. PHOTO_DIR holds one
 sub-folder per account, each with that account's photos
@@ -27,6 +28,10 @@ author in PHOTO_DIR/attribution.csv. See inatcheck/photos.py.
 bench: measures the near-duplicate finder on the photos in a folder: edits
 each one the ways copies usually are and counts how often the copy is found
 again, and how often different photos are joined. See inatcheck/bench.py.
+
+aibench: measures the AI-image detector on a folder of photos known to be
+real: how many it rates as likely AI, whole and as a centre crop. See
+inatcheck/aibench.py.
 """
 
 from __future__ import annotations
@@ -42,6 +47,8 @@ from pathlib import Path
 from PIL import Image, UnidentifiedImageError
 
 from . import __version__
+from .aibench import DEFAULT_KEEP, AIBench
+from .aibench import format_result as format_aibench
 from .aiscore import (DEFAULT_MODEL, DEFAULT_THRESHOLD, Detector, MissingExtras, ModelLoadError,
                       UnknownLabels)
 from .bench import Bench, format_result
@@ -191,6 +198,42 @@ def cmd_bench(args: argparse.Namespace) -> int:
         print(json.dumps(dict(result, skipped=skipped), indent=2))
     else:
         print(format_result(result, skipped=len(skipped)))
+    return 0
+
+
+def cmd_aibench(args: argparse.Namespace) -> int:
+    root = Path(args.photo_dir)
+    if not root.is_dir():
+        print(f"not a folder: {root}", file=sys.stderr)
+        return 2
+    detector = make_detector(model=args.model, revision=args.revision, threshold=args.threshold)
+    try:
+        bench = AIBench(detector, keep=args.crop)
+    except ValueError as e:
+        print(f"--crop: {e}", file=sys.stderr)
+        return 2
+    skipped = []
+    try:
+        detector.load()  # once, before any photo: a bad model id is an error, not "unreadable files"
+        for account, photo_id, path in iter_photos(root):
+            try:
+                img = open_image(path)
+            except (UnidentifiedImageError, OSError):
+                skipped.append(photo_id)
+                continue
+            with img:
+                bench.add(photo_id, account, img)  # model errors are not caught here
+    except (MissingExtras, ModelLoadError, UnknownLabels) as e:
+        print(str(e), file=sys.stderr)
+        return 2
+    if not bench.rows:
+        print(f"no readable photos in {root}", file=sys.stderr)
+        return 2
+    result = bench.result()
+    if args.json:
+        print(json.dumps(dict(result, skipped=skipped), indent=2))
+    else:
+        print(format_aibench(result, skipped=len(skipped)))
     return 0
 
 
@@ -356,5 +399,15 @@ def main(argv: list[str] | None = None) -> int:
     b.add_argument("--max-dhash", type=int, default=DEFAULT_MAX_DHASH)
     b.add_argument("--json", action="store_true", help="every number and every joined pair")
     b.set_defaults(func=cmd_bench)
+    ab = sub.add_parser("aibench", help="how often the AI-image detector flags photos known to be real")
+    ab.add_argument("photo_dir", help="real photos: PHOTO_DIR/<account>/<photo>.jpg")
+    ab.add_argument("--model", default=DEFAULT_MODEL, help=f"image-classification model (default {DEFAULT_MODEL})")
+    ab.add_argument("--revision", help="model revision (commit) to pin")
+    ab.add_argument("--threshold", type=float, default=DEFAULT_THRESHOLD,
+                    help=f"count photos rated at least this likely AI (0-1, default {DEFAULT_THRESHOLD})")
+    ab.add_argument("--crop", type=float, default=DEFAULT_KEEP,
+                    help=f"the centre crop keeps this share of the width and height (default {DEFAULT_KEEP})")
+    ab.add_argument("--json", action="store_true", help="every photo's two scores and the full histogram")
+    ab.set_defaults(func=cmd_aibench)
     args = ap.parse_args(argv)
     return args.func(args)
