@@ -12,7 +12,7 @@ from PIL import Image
 
 from inatcheck import cli
 from inatcheck.bench import EDITS, Bench, format_result, wilson
-from fixtures import synthetic_photo
+from fixtures import sixteen_bit, synthetic_photo
 
 
 def _bench(n=8, **kw):
@@ -110,6 +110,16 @@ def test_originals_are_edited_upright():
     r = b.result()
     for name in ("jpeg_q60", "crop_2pct", "resize_240", "grayscale"):
         assert r["edits"][name]["found"] == 1, name
+
+
+def test_a_16_bit_original_is_edited_as_the_picture_not_as_white():
+    # Clipped to white, every edit (the mirror too) would "find" the flat original.
+    b = Bench()
+    for s in range(4):
+        b.add_original(f"u/{s}.png", "u", sixteen_bit(synthetic_photo(s)))
+    e = b.result()["edits"]
+    assert e["mirror"]["found"] == 0
+    assert e["jpeg_q60"]["found"] == e["grayscale"]["found"] == 4
 
 
 def test_wilson_interval():

@@ -37,6 +37,17 @@ def jpeg(img: Image.Image, quality: int) -> Image.Image:
     return Image.open(buf).convert("RGB")
 
 
+def sixteen_bit(img: Image.Image) -> Image.Image:
+    """The picture's grayscale as a 16-bit PNG, saved and opened again (mode I;16)."""
+    gray = np.asarray(img.convert("L"), dtype=np.uint16) * 257  # 255 -> 65535
+    buf = io.BytesIO()
+    Image.fromarray(gray).save(buf, "PNG")
+    buf.seek(0)
+    out = Image.open(buf)
+    out.load()
+    return out
+
+
 def crop_frac(img: Image.Image, frac: float) -> Image.Image:
     """Trim `frac` of the width and height, split evenly between the sides."""
     w, h = img.size

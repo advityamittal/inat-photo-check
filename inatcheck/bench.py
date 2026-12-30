@@ -24,7 +24,7 @@ from dataclasses import dataclass, field
 import numpy as np
 from PIL import Image, ImageOps
 
-from .hashing import hashes
+from .hashing import hashes, to_8bit
 from .index import DEFAULT_MAX_DHASH, DEFAULT_MAX_PHASH, NearDupIndex
 
 
@@ -91,7 +91,7 @@ class Bench:
     edited: dict = field(default_factory=dict)       # edit -> [(original index, phash, dhash)]
 
     def add_original(self, photo_id: str, account: str, img: Image.Image) -> None:
-        img = ImageOps.exif_transpose(img).convert("RGB")  # edit what people see
+        img = to_8bit(ImageOps.exif_transpose(img)).convert("RGB")  # edit what people see
         h = hashes(img)
         i = len(self.originals)
         self.originals.append((photo_id, account, h["phash"], h["dhash"]))

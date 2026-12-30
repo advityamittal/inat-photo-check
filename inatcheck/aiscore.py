@@ -23,6 +23,7 @@ from typing import Callable
 
 from PIL import Image, ImageOps
 
+from .hashing import to_8bit
 from .signals import Reason
 
 DEFAULT_MODEL = "Organika/sdxl-detector"
@@ -106,8 +107,8 @@ class Detector:
 
     def score(self, img: Image.Image) -> float:
         classify = self.load()
-        # Same orientation as shown on the site, and plain RGB (no alpha, no palette).
-        img = ImageOps.exif_transpose(img).convert("RGB")
+        # Same orientation as shown on the site, and plain 8-bit RGB (no alpha, no palette).
+        img = to_8bit(ImageOps.exif_transpose(img)).convert("RGB")
         return ai_probability(classify(img))
 
     def reason(self, probability: float) -> Reason | None:

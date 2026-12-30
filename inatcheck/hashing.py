@@ -19,10 +19,34 @@ import numpy as np
 from PIL import Image, ImageOps
 
 
+def to_8bit(img: Image.Image) -> Image.Image:
+    """`img` with 8 bits per channel; 8-bit images are returned as they are.
+
+    Pillow opens a 16-bit grayscale PNG or TIFF as mode I;16, and its own
+    convert("L") / convert("RGB") clip every value above 255, so such a
+    photo would come out almost all white. This scales it instead: I;16
+    by 1/257 (65535 -> 255). Modes I (32-bit int) and F (float) carry no
+    bit depth, so their range decides: F within 0..1 is stretched to
+    0..255, anything above 255 is read as 16-bit, the rest is kept.
+    """
+    if img.mode.startswith("I;16"):
+        arr = np.asarray(img, dtype=np.float64) / 257
+    elif img.mode in ("I", "F"):
+        arr = np.asarray(img, dtype=np.float64)
+        top = float(arr.max()) if arr.size else 0.0
+        if img.mode == "F" and top <= 1.0:
+            arr = arr * 255
+        elif top > 255:
+            arr = arr / 257
+    else:
+        return img
+    return Image.fromarray(np.clip(np.rint(arr), 0, 255).astype(np.uint8), "L")
+
+
 def _gray(img: Image.Image, size: tuple[int, int]) -> np.ndarray:
     # Respect the EXIF orientation so a rotated upload hashes like the
     # original, then drop colour and shrink.
-    img = ImageOps.exif_transpose(img)
+    img = to_8bit(ImageOps.exif_transpose(img))
     img = img.convert("L").resize(size, Image.Resampling.LANCZOS)
     return np.asarray(img, dtype=np.float64)
 
