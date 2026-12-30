@@ -7,6 +7,7 @@ import json
 import pytest
 
 from inatcheck import cli
+from inatcheck.cli import sample_days
 from inatcheck.client import APIError, INatClient
 from inatcheck.photos import (ATTRIBUTION_FIELDS, DEFAULT_DAILY_BYTES, MediaBudgetExceeded, MediaFetcher,
                               PhotoUnavailable, attribution_row, photo_path, photo_url, skip_reason,
@@ -605,3 +606,220 @@ def test_blank_lines_above_the_header_dont_lose_rows(tmp_path):
     assert update_attribution(tmp_path, [_row("1/5.jpg")]) == 3
     assert [(r["file"], r["attribution"]) for r in _credits(tmp_path)] == [
         ("1/3.jpg", "a"), ("1/4.jpg", "b"), ("1/5.jpg", "")]
+
+
+# --- spreading the sample over upload days ------------------------------------
+
+
+def test_sample_days_steps_through_the_window():
+    assert sample_days("2021-01-01", "2021-01-10", 3) == ["2021-01-01", "2021-01-04", "2021-01-07", "2021-01-10"]
+    assert sample_days("2021-01-01", "2021-01-09", 3)[-1] == "2021-01-07"  # the last day only if the step lands on it
+    assert sample_days("2020-02-28", "2020-03-01", 1) == ["2020-02-28", "2020-02-29", "2020-03-01"]
+    assert sample_days("2021-05-05", "2021-05-05", 30) == ["2021-05-05"]
+    assert len(sample_days("2019-01-01", "2021-12-31", 30)) == 37
+    assert sample_days(None, None, None) == [None]  # no --every-days: one search, as before
+
+
+@pytest.mark.parametrize("d1,d2,every,msg", [
+    ("2021-01-01", "2021-01-10", 0, "1 or more"),
+    (None, "2021-01-10", 3, "needs both"),
+    ("2021-01-01", None, 3, "needs both"),
+    ("2021-01-10", "2021-01-01", 3, "after"),
+    ("2021-1-1", "2021-01-10", 3, "YYYY-MM-DD"),
+    ("yesterday", "2021-01-10", 3, "YYYY-MM-DD"),
+])
+def test_sample_days_refuses_what_it_cant_spread(d1, d2, every, msg):
+    with pytest.raises(ValueError, match=msg):
+        sample_days(d1, d2, every)
+
+
+def _by_day(n_per_day, missing=(), hidden=(), not_cc=()):
+    """An API answering each upload day with its own observations (n_per_day photos, one per
+    observation, one account each), newest first and paged by per_page / id_below like the real
+    one, and a CDN holding every photo except `missing`. Photos in `hidden` are served as the
+    placeholder, photos in `not_cc` have no licence."""
+    calls = []
+
+    def one(pid):
+        if pid in hidden:
+            return photo(pid, url=HIDDEN)
+        return photo(pid, licence=None) if pid in not_cc else photo(pid)
+
+    def api(url, headers, timeout):
+        calls.append(url)
+        q = dict(p.split("=", 1) for p in url.split("?", 1)[1].split("&"))
+        day = q["created_d1"]
+        assert q["created_d2"] == day
+        base = int(day.replace("-", "")) * 100
+        below = int(q.get("id_below", base + n_per_day))
+        ids = [i for i in range(base + n_per_day - 1, base - 1, -1) if i < below][:int(q["per_page"])]
+        rows = [{"id": i, "user": {"id": i}, "photos": [one(i)]} for i in ids]
+        return 200, {}, json.dumps({"results": rows}).encode()
+
+    files = {}
+    for d in ("20210101", "20210104", "20210107", "20210110"):
+        for k in range(n_per_day):
+            pid = int(d) * 100 + k
+            if pid not in missing:
+                files[photo_url(photo(pid))] = jpeg_bytes(k)
+    return api, calls, files
+
+
+def _wire_days(monkeypatch, api, files, ft):
+    cdn = FakeCDN(files)
+    monkeypatch.setattr(cli, "make_client",
+                        lambda **kw: INatClient(transport=api, clock=ft.clock, sleep=ft.sleep, **kw))
+    monkeypatch.setattr(cli, "make_fetcher",
+                        lambda **kw: MediaFetcher(transport=cdn, clock=ft.clock, sleep=ft.sleep, **kw))
+    return cdn
+
+
+DAYS = ["--created-d1", "2021-01-01", "--created-d2", "2021-01-10", "--every-days", "3"]
+
+
+def test_every_days_searches_each_day_on_its_own_and_caps_each_day(tmp_path, monkeypatch, capsys):
+    api, calls, files = _by_day(5)
+    cdn = _wire_days(monkeypatch, api, files, FakeTime())
+    args = ["photos", str(tmp_path / "p"), "--cache", str(tmp_path / "c"), "--per-day", "2", *DAYS]
+    assert cli.main(args) == 0
+    out = capsys.readouterr().out
+    assert [u.split("created_d1=")[1][:10] for u in calls] == ["2021-01-01", "2021-01-04", "2021-01-07",
+                                                               "2021-01-10"]  # oldest first, one search each
+    got = sorted(int(p.stem) // 100 for p in (tmp_path / "p").rglob("*.jpg"))
+    assert got == [20210101] * 2 + [20210104] * 2 + [20210107] * 2 + [20210110] * 2
+    assert len(cdn.calls) == 8
+    assert "photos seen: 8, downloaded: 8" in out
+    assert ("days: 4 of 4 searched, every 3 days from 2021-01-01 to 2021-01-10; "
+            "photos per day (--per-day 2): min 2, max 2, days with none 0") in out
+    # a rerun reads the cache, downloads nothing, and takes the same photos per day
+    assert cli.main(args) == 0
+    out = capsys.readouterr().out
+    assert len(calls) == 4 and len(cdn.calls) == 8
+    assert "downloaded: 0" in out and "already downloaded 8" in out and "min 2, max 2" in out
+
+
+def test_a_missing_photo_doesnt_use_up_its_days_share(tmp_path, monkeypatch, capsys):
+    api, _, files = _by_day(5, missing={2021010404})  # the day's newest photo
+    _wire_days(monkeypatch, api, files, FakeTime())
+    args = ["photos", str(tmp_path / "p"), "--cache", str(tmp_path / "c"), "--per-day", "2", *DAYS]
+    assert cli.main(args) == 0
+    out = capsys.readouterr().out
+    assert sorted(p.stem for p in (tmp_path / "p").rglob("20210104*.jpg")) == ["2021010402", "2021010403"]
+    assert "not downloaded: not found 1" in out and "min 2, max 2" in out
+
+
+def test_without_per_day_each_day_gives_what_its_pages_hold(tmp_path, monkeypatch, capsys):
+    api, calls, files = _by_day(3)
+    _wire_days(monkeypatch, api, files, FakeTime())
+    assert cli.main(["photos", str(tmp_path / "p"), "--cache", str(tmp_path / "c"), *DAYS]) == 0
+    out = capsys.readouterr().out
+    assert "downloaded: 12" in out and "photos per day: min 3, max 3" in out and len(calls) == 4
+
+
+def test_max_photos_still_caps_the_whole_run_and_says_how_far_it_got(tmp_path, monkeypatch, capsys):
+    api, calls, files = _by_day(5)
+    _wire_days(monkeypatch, api, files, FakeTime())
+    args = ["photos", str(tmp_path / "p"), "--cache", str(tmp_path / "c"), "--per-day", "2", "--max-photos", "5",
+            *DAYS]
+    assert cli.main(args) == 0
+    out = capsys.readouterr().out
+    assert "downloaded: 5" in out and "stopped at --max-photos 5" in out
+    assert "days: 3 of 4 searched" in out and "min 1, max 2" in out
+    assert len(calls) == 3  # the 4th day is never asked for
+
+
+def test_a_day_with_no_photos_is_counted(tmp_path, monkeypatch, capsys):
+    api, _, files = _by_day(2)
+
+    def sparse(url, headers, timeout):
+        if "created_d1=2021-01-07" in url:
+            return 200, {}, json.dumps({"results": []}).encode()
+        return api(url, headers, timeout)
+
+    _wire_days(monkeypatch, sparse, files, FakeTime())
+    assert cli.main(["photos", str(tmp_path / "p"), "--cache", str(tmp_path / "c"), *DAYS]) == 0
+    out = capsys.readouterr().out
+    assert "days: 4 of 4 searched" in out and "min 0, max 2, days with none 1" in out
+
+
+def test_a_failure_mid_way_reports_the_days_it_reached(tmp_path, monkeypatch, capsys):
+    import urllib.error
+    api, _, files = _by_day(2)
+
+    def flaky(url, headers, timeout):
+        if "created_d1=2021-01-07" in url:
+            raise urllib.error.URLError("timed out")
+        return api(url, headers, timeout)
+
+    _wire_days(monkeypatch, flaky, files, FakeTime())
+    rc = cli.main(["photos", str(tmp_path / "p"), "--cache", str(tmp_path / "c"), *DAYS])
+    out = capsys.readouterr().out
+    assert rc == 3 and "downloaded: 4" in out
+    assert "days: 3 of 4 searched" in out and "min 0, max 2, days with none 1" in out
+    assert "stopped early: URLError" in out
+    assert len(_credits(tmp_path / "p")) == 4  # credits for what it got
+
+
+def test_a_hidden_or_unlicensed_photo_doesnt_use_up_its_days_share(tmp_path, monkeypatch, capsys):
+    api, _, files = _by_day(5, hidden={2021010404}, not_cc={2021010403})
+    _wire_days(monkeypatch, api, files, FakeTime())
+    args = ["photos", str(tmp_path / "p"), "--cache", str(tmp_path / "c"), "--per-day", "2", *DAYS]
+    assert cli.main(args) == 0
+    out = capsys.readouterr().out
+    assert sorted(p.stem for p in (tmp_path / "p").rglob("20210104*.jpg")) == ["2021010401", "2021010402"]
+    assert "not downloaded: hidden 1, not cc-licensed 1" in out and "min 2, max 2" in out
+
+
+def test_pages_are_per_day(tmp_path, monkeypatch, capsys):
+    api, calls, files = _by_day(5)
+    _wire_days(monkeypatch, api, files, FakeTime())
+    args = ["photos", str(tmp_path / "p"), "--cache", str(tmp_path / "c"), "--per-page", "2", "--pages", "2", *DAYS]
+    assert cli.main(args) == 0
+    out = capsys.readouterr().out
+    assert len(calls) == 8 and "downloaded: 16" in out and "photos per day: min 4, max 4" in out
+    assert sum("id_below=" in u for u in calls) == 4  # each day starts at its own newest photo
+
+
+def test_a_day_stops_at_its_share_without_asking_for_another_page(tmp_path, monkeypatch, capsys):
+    api, calls, files = _by_day(5)
+    _wire_days(monkeypatch, api, files, FakeTime())
+    args = ["photos", str(tmp_path / "p"), "--cache", str(tmp_path / "c"), "--per-page", "2", "--pages", "3",
+            "--per-day", "2", *DAYS]
+    assert cli.main(args) == 0
+    out = capsys.readouterr().out
+    assert len(calls) == 4 and "downloaded: 8" in out and "min 2, max 2" in out
+
+
+def test_a_day_that_runs_out_at_max_photos_is_not_counted_as_the_next_one_empty(tmp_path, monkeypatch, capsys):
+    api, calls, files = _by_day(2)
+    _wire_days(monkeypatch, api, files, FakeTime())
+    args = ["photos", str(tmp_path / "p"), "--cache", str(tmp_path / "c"), "--max-photos", "4", *DAYS]
+    assert cli.main(args) == 0
+    out = capsys.readouterr().out
+    assert len(calls) == 2  # the 3rd day is never asked for
+    assert "days: 2 of 4 searched" in out and "min 2, max 2, days with none 0" in out
+    assert "stopped at --max-photos 4" in out
+
+
+def test_max_photos_zero_searches_no_day(tmp_path, monkeypatch, capsys):
+    api, calls, files = _by_day(2)
+    cdn = _wire_days(monkeypatch, api, files, FakeTime())
+    assert cli.main(["photos", str(tmp_path / "p"), "--cache", str(tmp_path / "c"), "--max-photos", "0", *DAYS]) == 0
+    out = capsys.readouterr().out
+    assert calls == [] and cdn.calls == []
+    assert "days: 0 of 4 searched, every 3 days from 2021-01-01 to 2021-01-10\n" in out
+
+
+@pytest.mark.parametrize("extra,msg", [
+    (["--every-days", "3"], "needs both"),
+    (["--every-days", "0", "--created-d1", "2021-01-01", "--created-d2", "2021-01-10"], "1 or more"),
+    (["--every-days", "3", "--created-d1", "2021-01-10", "--created-d2", "2021-01-01"], "after"),
+    (["--per-day", "2"], "--per-day needs --every-days"),
+    (["--per-day", "0", *DAYS], "--per-day needs --every-days"),
+])
+def test_every_days_and_per_day_errors_exit_2_before_any_request(tmp_path, monkeypatch, capsys, extra, msg):
+    api, calls, files = _by_day(2)
+    cdn = _wire_days(monkeypatch, api, files, FakeTime())
+    assert cli.main(["photos", str(tmp_path / "p"), "--cache", str(tmp_path / "c"), *extra]) == 2
+    assert msg in capsys.readouterr().err
+    assert calls == [] and cdn.calls == [] and not (tmp_path / "p").exists()

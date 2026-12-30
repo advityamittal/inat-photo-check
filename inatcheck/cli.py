@@ -4,6 +4,7 @@
     python -m inatcheck census [--cache DIR] [--pages N] [filters] [--out FILE] [--json]
     python -m inatcheck aiscore PHOTO_DIR [--model ID] [--revision REV] [--threshold X] [--json]
     python -m inatcheck photos PHOTO_DIR [--cache DIR] [--pages N] [filters] [--size S] [--max-photos N]
+                               [--every-days N [--per-day N]]
     python -m inatcheck bench PHOTO_DIR [--distractors DIR] [--max-phash N] [--max-dhash N] [--json]
     python -m inatcheck aibench PHOTO_DIR [--model ID] [--revision REV] [--threshold X] [--crop F] [--json]
 
@@ -23,7 +24,9 @@ Needs the extras in requirements-ai.txt. See inatcheck/aiscore.py.
 photos: downloads the visible, CC-licensed photos of the observations a
 search returns into PHOTO_DIR/<account id>/<photo id>.jpg, for dups and
 aiscore (read-only, polite, capped), and lists each one with its licence and
-author in PHOTO_DIR/attribution.csv. See inatcheck/photos.py.
+author in PHOTO_DIR/attribution.csv. --every-days N spreads the sample over
+the upload window (every Nth day, newest photos of each day), --per-day caps
+each day. See inatcheck/photos.py.
 
 bench: measures the near-duplicate finder on the photos in a folder: edits
 each one the ways copies usually are and counts how often the copy is found
@@ -42,6 +45,7 @@ import http.client
 import json
 import sys
 from collections import Counter
+from datetime import date, timedelta
 from pathlib import Path
 
 from PIL import Image, UnidentifiedImageError
@@ -267,35 +271,79 @@ def _query(args: argparse.Namespace) -> dict:
     return query
 
 
+def sample_days(created_d1: str | None, created_d2: str | None, every: int | None) -> list[str | None]:
+    """The upload days to sample: every `every`-th day from created_d1 to created_d2.
+
+    [None] when `every` isn't given (one search over the whole window, as
+    before). Taking the newest photos of a whole window gives only its last
+    days; a fixed step over the window spreads the sample instead.
+    """
+    if every is None:
+        return [None]
+    if every < 1:
+        raise ValueError("must be 1 or more")
+    if not created_d1 or not created_d2:
+        raise ValueError("needs both --created-d1 and --created-d2")
+    try:
+        first, last = date.fromisoformat(created_d1), date.fromisoformat(created_d2)
+    except ValueError:
+        raise ValueError(f"dates must be YYYY-MM-DD (got {created_d1!r}, {created_d2!r})") from None
+    if first > last:
+        raise ValueError(f"--created-d1 {first} is after --created-d2 {last}")
+    return [(first + timedelta(days=k)).isoformat() for k in range(0, (last - first).days + 1, every)]
+
+
 def cmd_photos(args: argparse.Namespace) -> int:
+    try:
+        days = sample_days(args.created_d1, args.created_d2, args.every_days)
+    except ValueError as e:
+        print(f"--every-days: {e}", file=sys.stderr)
+        return 2
+    if args.per_day is not None and (args.every_days is None or args.per_day < 1):
+        print("--per-day needs --every-days and must be 1 or more", file=sys.stderr)
+        return 2
     root = Path(args.photo_dir)
     client = make_client(cache_dir=args.cache, daily_cap=args.daily_cap)
     fetcher = make_fetcher(cache_dir=args.cache)
-    observations = client.iter_observations(dict(_query(args), per_page=args.per_page), max_pages=args.pages)
     seen, skipped, stopped, full, in_a_row = 0, Counter(), None, False, 0
     credits = []  # one row per photo in the folder, saved now or before
+    per_day = []  # [day, photos had that day (saved now or before)], oldest day first
     try:
-        for o, p in ((o, p) for o in observations for p in o.get("photos") or []):
-            if fetcher.downloaded >= args.max_photos:
+        for day in days:
+            if fetcher.downloaded >= args.max_photos:  # before asking for a day it can't take from
                 full = True
                 break
-            seen += 1
-            url = photo_url(p, args.size)
-            if url is None:
-                skipped[skip_reason(p) or "other host or url"] += 1
-                continue
-            dest = photo_path(root, o, p, url)
-            try:
-                if not fetcher.fetch(url, dest):
-                    skipped["already downloaded"] += 1
-                credits.append(attribution_row(root, o, p, dest))
-                in_a_row = 0  # saved now or before: either way the run isn't stuck
-            except PhotoUnavailable as e:  # this photo only: count it and go on
-                skipped[e.reason] += 1
-                in_a_row += 1
-                if in_a_row >= MAX_UNAVAILABLE_IN_A_ROW:
-                    stopped = f"{in_a_row} photos in a row couldn't be downloaded (last: {e.reason}, {e})"
+            query = dict(_query(args), per_page=args.per_page)
+            if day:
+                query.update(created_d1=day, created_d2=day)
+            per_day.append([day, 0])
+            observations = client.iter_observations(query, max_pages=args.pages)
+            for o, p in ((o, p) for o in observations for p in o.get("photos") or []):
+                if fetcher.downloaded >= args.max_photos:
+                    full = True
                     break
+                seen += 1
+                url = photo_url(p, args.size)
+                if url is None:
+                    skipped[skip_reason(p) or "other host or url"] += 1
+                    continue
+                dest = photo_path(root, o, p, url)
+                try:
+                    if not fetcher.fetch(url, dest):
+                        skipped["already downloaded"] += 1
+                    credits.append(attribution_row(root, o, p, dest))
+                    per_day[-1][1] += 1
+                    in_a_row = 0  # saved now or before: either way the run isn't stuck
+                    if args.per_day is not None and per_day[-1][1] >= args.per_day:
+                        break  # this day is done (no request for a page it won't use); next day
+                except PhotoUnavailable as e:  # this photo only: count it and go on
+                    skipped[e.reason] += 1
+                    in_a_row += 1
+                    if in_a_row >= MAX_UNAVAILABLE_IN_A_ROW:
+                        stopped = f"{in_a_row} photos in a row couldn't be downloaded (last: {e.reason}, {e})"
+                        break
+            if full or stopped:
+                break
     except (BudgetExceeded, MediaBudgetExceeded) as e:
         stopped = str(e)
     except (APIError, OSError, http.client.HTTPException) as e:
@@ -311,6 +359,13 @@ def cmd_photos(args: argparse.Namespace) -> int:
           f"into {root}")
     if skipped:
         print("not downloaded: " + ", ".join(f"{k} {n}" for k, n in sorted(skipped.items())))
+    if days != [None]:
+        counts = [n for _, n in per_day]
+        cap = f" (--per-day {args.per_day})" if args.per_day is not None else ""
+        spread = (f"; photos per day{cap}: min {min(counts)}, max {max(counts)}, days with none {counts.count(0)}"
+                  if counts else "")
+        print(f"days: {len(per_day)} of {len(days)} searched, every {args.every_days} days from {days[0]} "
+              f"to {days[-1]}{spread}")
     print(f"requests: {client.requests_made} new API, {client.cache_hits} API from cache; "
           f"photo data this hour {hour_b / 1e6:.1f} MB, today {day_b / 1e6:.1f} MB (UTC)")
     if listed is not None:
@@ -384,11 +439,17 @@ def main(argv: list[str] | None = None) -> int:
     ph = sub.add_parser("photos", help="download visible CC-licensed photos of a search (read-only, capped)")
     ph.add_argument("photo_dir", help="folder to fill: PHOTO_DIR/<account id>/<photo id>.jpg")
     ph.add_argument("--cache", default="cache", help="folder for cached API answers and usage (default ./cache)")
-    ph.add_argument("--pages", type=int, default=5, help="search pages to read (one request each; default 5)")
+    ph.add_argument("--pages", type=int, default=5,
+                    help="search pages to read (one request each; default 5; per day with --every-days)")
     ph.add_argument("--per-page", type=int, default=200)
     ph.add_argument("--daily-cap", type=int, default=DEFAULT_DAILY_CAP)
     ph.add_argument("--size", choices=SIZES, default="medium", help="photo size (default medium, about 500 px)")
     ph.add_argument("--max-photos", type=int, default=200, help="download at most this many (default 200)")
+    ph.add_argument("--every-days", type=int, metavar="N",
+                    help="spread the sample: search every Nth upload day from --created-d1 to --created-d2, "
+                         "each day on its own (--pages is then per day)")
+    ph.add_argument("--per-day", type=int, metavar="N",
+                    help="with --every-days: at most N photos from each day")
     for name, help_text in CENSUS_FILTERS.items():
         ph.add_argument("--" + name.replace("_", "-"), dest=name, help=help_text)
     ph.set_defaults(func=cmd_photos)
