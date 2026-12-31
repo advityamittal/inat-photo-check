@@ -39,7 +39,7 @@ python -m inatcheck dups ./photos                                      # near-du
 
 AI score (optional): `pip install -r requirements-ai.txt`, then `python -m inatcheck aiscore ./photos`.
 
-The rest of the code (downloading photos, the AI score, the measurements above) is landing here PR by PR. What's in so far: [docs/usage.md](docs/usage.md).
+Rerun the measurements: `python -m inatcheck eval ./eval-run`. All commands: [docs/usage.md](docs/usage.md).
 
 ## How it works
 

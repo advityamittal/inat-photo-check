@@ -7,6 +7,8 @@
                                [--every-days N [--per-day N]] [--per-account N] [--per-observation N]
     python -m inatcheck bench PHOTO_DIR [--distractors DIR] [--max-phash N] [--max-dhash N] [--json]
     python -m inatcheck aibench PHOTO_DIR [--model ID] [--revision REV] [--threshold X] [--crop F] [--json]
+    python -m inatcheck eval OUT_DIR [--cache DIR] [--census-pages N] [--pages-per-day N]
+                             [--q2-photos N] [--q3-photos N] [--skip-ai]
 
 dups: near-duplicate photos in a local folder. PHOTO_DIR holds one
 sub-folder per account, each with that account's photos
@@ -37,6 +39,10 @@ again, and how often different photos are joined. See inatcheck/bench.py.
 aibench: measures the AI-image detector on a folder of photos known to be
 real: how many it rates as likely AI, whole and as a centre crop. See
 inatcheck/aibench.py.
+
+eval: runs census, then the two fixed photo samples with dups, bench and
+aibench, into a new OUT_DIR, and prints every step's summary. See
+inatcheck/evalrun.py.
 """
 
 from __future__ import annotations
@@ -59,6 +65,8 @@ from .aiscore import (DEFAULT_MODEL, DEFAULT_THRESHOLD, Detector, MissingExtras,
                       UnknownLabels)
 from .bench import Bench, format_result
 from .census import format_summary, summarize, to_json
+from .evalrun import DEFAULTS as EVAL_DEFAULTS
+from .evalrun import SETTINGS_FILE, settings, steps
 from .client import DEFAULT_DAILY_CAP, APIError, BudgetExceeded, INatClient
 from .hashing import hashes, to_hex
 from .index import DEFAULT_MAX_DHASH, DEFAULT_MAX_PHASH, NearDupIndex
@@ -428,6 +436,57 @@ def cmd_census(args: argparse.Namespace) -> int:
     return 0 if not stopped else 3
 
 
+def cmd_eval(args: argparse.Namespace) -> int:
+    for name in EVAL_DEFAULTS:
+        if getattr(args, name) < 1:
+            print(f"--{name.replace('_', '-')} must be 1 or more", file=sys.stderr)
+            return 2
+    s = settings(args.census_pages, args.pages_per_day, args.q2_photos, args.q3_photos)
+    out = Path(args.out_dir)
+    if out.exists() and not out.is_dir():
+        print(f"not a folder: {out}", file=sys.stderr)
+        return 2
+    # hidden files (a Finder .DS_Store, say) don't make a folder non-empty
+    resuming = out.is_dir() and any(not p.name.startswith(".") for p in out.iterdir())
+    if resuming:
+        # The caps only hold for photos one sample's searches pick, so never mix in a folder
+        # filled any other way. Same settings and same cache = the same photos, so it can resume.
+        try:
+            saved = json.loads((out / SETTINGS_FILE).read_text())
+        except (OSError, ValueError):
+            saved = None
+        if saved != s:
+            why = "different settings" if saved is not None else "no eval settings in it"
+            print(f"{out} isn't empty ({why}): use a new folder, or the same settings to continue that run",
+                  file=sys.stderr)
+            return 2
+    else:
+        out.mkdir(parents=True, exist_ok=True)
+        (out / SETTINGS_FILE).write_text(json.dumps(s, indent=2) + "\n")
+    print(f"inatcheck eval {__version__} ({'continuing the run in' if resuming else 'new run into'} {out})")
+    for q in ("q2", "q3"):
+        w = s[q]
+        print(f"{q}: uploaded {w['created_d1']}..{w['created_d2']}, every {w['every_days']} days, "
+              f"<= {w['per_day']} per day, <= {w['per_observation']} per observation, "
+              f"<= {w['per_account']} per account, up to {w['photos']} photos")
+    results = []
+    for label, argv in steps(str(out), args.cache, s, args.daily_cap, args.skip_ai):
+        print(f"\n== {label}: inatcheck {' '.join(argv)}")
+        sys.stdout.flush()
+        results.append((label, main(argv)))
+        sys.stdout.flush()
+    print("\nsteps: " + ", ".join(f"{label} {rc}" for label, rc in results))
+    failed = [label for label, rc in results if rc]
+    if not failed:
+        print("complete")
+        return 0
+    if any(rc == 3 for _, rc in results):
+        print(f"not complete ({', '.join(failed)}): run the same command again, same --cache, to continue")
+        return 3
+    print(f"not complete ({', '.join(failed)}): see that step's message above")
+    return 2
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="inatcheck")
     ap.add_argument("--version", action="version", version=__version__)
@@ -494,5 +553,19 @@ def main(argv: list[str] | None = None) -> int:
                     help=f"the centre crop keeps this share of the width and height (default {DEFAULT_KEEP})")
     ab.add_argument("--json", action="store_true", help="every photo's two scores and the full histogram")
     ab.set_defaults(func=cmd_aibench)
+    ev = sub.add_parser("eval", help="census + the fixed photo samples + dups, bench and aibench, in one go")
+    ev.add_argument("out_dir", help="a new (or empty) folder: census.json, q2/ and q3/ go here")
+    ev.add_argument("--cache", default="cache", help="folder for cached API answers and usage (default ./cache)")
+    ev.add_argument("--daily-cap", type=int, default=DEFAULT_DAILY_CAP)
+    ev.add_argument("--census-pages", type=int, default=EVAL_DEFAULTS["census_pages"],
+                    help=f"census pages (default {EVAL_DEFAULTS['census_pages']})")
+    ev.add_argument("--pages-per-day", type=int, default=EVAL_DEFAULTS["pages_per_day"],
+                    help=f"search pages per sampled day (default {EVAL_DEFAULTS['pages_per_day']})")
+    ev.add_argument("--q2-photos", type=int, default=EVAL_DEFAULTS["q2_photos"],
+                    help=f"near-duplicate sample size (default {EVAL_DEFAULTS['q2_photos']})")
+    ev.add_argument("--q3-photos", type=int, default=EVAL_DEFAULTS["q3_photos"],
+                    help=f"pre-2022 sample size for the detector (default {EVAL_DEFAULTS['q3_photos']})")
+    ev.add_argument("--skip-ai", action="store_true", help="download the q3 photos but don't run aibench")
+    ev.set_defaults(func=cmd_eval)
     args = ap.parse_args(argv)
     return args.func(args)
