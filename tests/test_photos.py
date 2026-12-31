@@ -934,3 +934,43 @@ def test_cap_errors_exit_2_before_any_request(tmp_path, monkeypatch, capsys, ext
     assert cli.main(["photos", str(tmp_path / "p"), "--cache", str(tmp_path / "c"), *extra]) == 2
     assert msg in capsys.readouterr().err
     assert api_calls == [] and cdn.calls == [] and not (tmp_path / "p").exists()
+
+
+def test_max_photos_counts_photos_already_on_disk(tmp_path, monkeypatch, capsys):
+    obs, files = _prolific()
+    _, cdn = _wire(monkeypatch, obs, files, FakeTime())
+    out_dir = tmp_path / "p"
+    args = ["photos", str(out_dir), "--cache", str(tmp_path / "c")]
+    assert cli.main([*args, "--max-photos", "2"]) == 0
+    first = _got(out_dir)
+    capsys.readouterr()
+    # the same run again stops where it did: the two on disk fill the cap, nothing new is asked for
+    assert cli.main([*args, "--max-photos", "2"]) == 0
+    out = capsys.readouterr().out
+    assert _got(out_dir) == first and len(cdn.calls) == 2
+    assert "photos seen: 2, downloaded: 0" in out and "stopped at --max-photos 2" in out
+    # a bigger cap takes one more, the next in search order
+    assert cli.main([*args, "--max-photos", "3"]) == 0
+    assert "downloaded: 1" in capsys.readouterr().out
+    assert _got(out_dir) == ["1/401.jpg", "1/402.jpg", "2/391.jpg"] and len(cdn.calls) == 3
+
+
+def test_caps_with_no_photo_had_print_no_accounts_line(tmp_path, monkeypatch, capsys):
+    obs, _ = _prolific()
+    _wire(monkeypatch, obs, {}, FakeTime())  # every photo is gone
+    rc = cli.main(["photos", str(tmp_path / "p"), "--cache", str(tmp_path / "c"), "--per-account", "2"])
+    out = capsys.readouterr().out
+    assert rc == 0 and "not downloaded: not found 7" in out and "accounts:" not in out
+
+
+def test_a_rerun_with_a_full_cap_asks_for_no_further_day(tmp_path, monkeypatch, capsys):
+    api, calls, files = _by_day(2)
+    _wire_days(monkeypatch, api, files, FakeTime())
+    args = ["photos", str(tmp_path / "p"), "--cache", str(tmp_path / "c"), "--max-photos", "4", *DAYS]
+    assert cli.main(args) == 0
+    assert len(calls) == 2
+    capsys.readouterr()
+    assert cli.main(args) == 0
+    out = capsys.readouterr().out
+    assert len(calls) == 2  # day 3 is never asked for: the 4 on disk already fill the cap
+    assert "downloaded: 0" in out and "days: 2 of 4 searched" in out and "stopped at --max-photos 4" in out
