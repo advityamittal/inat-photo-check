@@ -823,3 +823,114 @@ def test_every_days_and_per_day_errors_exit_2_before_any_request(tmp_path, monke
     assert cli.main(["photos", str(tmp_path / "p"), "--cache", str(tmp_path / "c"), *extra]) == 2
     assert msg in capsys.readouterr().err
     assert calls == [] and cdn.calls == [] and not (tmp_path / "p").exists()
+
+
+# --- per-account and per-observation caps -------------------------------------
+
+
+def _prolific():
+    """Account 1 uploads three observations (two photos each); account 2 one."""
+    obs = [{"id": 40, "user": {"id": 1}, "photos": [photo(401), photo(402)]},
+           {"id": 39, "user": {"id": 2}, "photos": [photo(391)]},
+           {"id": 38, "user": {"id": 1}, "photos": [photo(381), photo(382)]},
+           {"id": 37, "user": {"id": 1}, "photos": [photo(371), photo(372)]}]
+    files = {photo_url(photo(i)): jpeg_bytes(i) for i in (401, 402, 391, 381, 382, 371, 372)}
+    return obs, files
+
+
+def _got(root):
+    return sorted(p.relative_to(root).as_posix() for p in root.rglob("*.jpg"))
+
+
+def test_per_account_caps_one_account_and_skips_without_asking(tmp_path, monkeypatch, capsys):
+    obs, files = _prolific()
+    _, cdn = _wire(monkeypatch, obs, files, FakeTime())
+    out_dir = tmp_path / "p"
+    assert cli.main(["photos", str(out_dir), "--cache", str(tmp_path / "c"), "--per-account", "3"]) == 0
+    out = capsys.readouterr().out
+    assert _got(out_dir) == ["1/381.jpg", "1/401.jpg", "1/402.jpg", "2/391.jpg"]  # newest first per account
+    assert len(cdn.calls) == 4  # capped photos are never asked for
+    assert "photos seen: 7, downloaded: 4" in out and "not downloaded: per-account cap 3" in out
+    assert "accounts: 2 (most from one: 3), observations: 3 (most from one: 2)" in out
+
+
+def test_per_observation_takes_the_first_photo_it_can_have(tmp_path, monkeypatch, capsys):
+    obs = [{"id": 50, "user": {"id": 1}, "photos": [photo(501, licence=None), photo(502), photo(503)]},
+           {"id": 49, "user": {"id": 1}, "photos": [photo(491), photo(492)]}]
+    files = {photo_url(photo(i)): jpeg_bytes(i) for i in (502, 503, 492)}  # 491 is gone
+    _, cdn = _wire(monkeypatch, obs, files, FakeTime())
+    out_dir = tmp_path / "p"
+    assert cli.main(["photos", str(out_dir), "--cache", str(tmp_path / "c"), "--per-observation", "1"]) == 0
+    out = capsys.readouterr().out
+    # not-CC 501 and missing 491 don't use up their observation's share
+    assert _got(out_dir) == ["1/492.jpg", "1/502.jpg"]
+    assert "not downloaded: not cc-licensed 1, not found 1, per-observation cap 1" in out
+    assert len(cdn.calls) == 3
+    assert "accounts: 1 (most from one: 2), observations: 2 (most from one: 1)" in out
+
+
+def test_both_caps_together(tmp_path, monkeypatch, capsys):
+    obs, files = _prolific()
+    _wire(monkeypatch, obs, files, FakeTime())
+    out_dir = tmp_path / "p"
+    args = ["photos", str(out_dir), "--cache", str(tmp_path / "c"), "--per-account", "2", "--per-observation", "1"]
+    assert cli.main(args) == 0
+    out = capsys.readouterr().out
+    assert _got(out_dir) == ["1/381.jpg", "1/401.jpg", "2/391.jpg"]
+    # a photo over both caps is counted once, under the account cap (checked first)
+    assert "per-account cap 3, per-observation cap 1" in out
+
+
+def test_caps_count_photos_already_on_disk_so_a_rerun_takes_the_same_ones(tmp_path, monkeypatch, capsys):
+    obs, files = _prolific()
+    _, cdn = _wire(monkeypatch, obs, files, FakeTime())
+    out_dir = tmp_path / "p"
+    args = ["photos", str(out_dir), "--cache", str(tmp_path / "c"), "--per-account", "2"]
+    assert cli.main(args) == 0
+    first = _got(out_dir)
+    capsys.readouterr()
+    assert cli.main(args) == 0
+    out = capsys.readouterr().out
+    assert _got(out_dir) == first and len(cdn.calls) == 3
+    assert "downloaded: 0" in out and "already downloaded 3" in out and "per-account cap 4" in out
+    assert [r["file"] for r in _credits(out_dir)] == first
+
+
+def test_per_account_counts_across_days(tmp_path, monkeypatch, capsys):
+    api, calls, files = _by_day(5)
+
+    def one_account(url, headers, timeout):
+        status, h, body = api(url, headers, timeout)
+        data = json.loads(body)
+        for o in data["results"]:
+            o["user"] = {"id": 7}
+        return status, h, json.dumps(data).encode()
+
+    _wire_days(monkeypatch, one_account, files, FakeTime())
+    args = ["photos", str(tmp_path / "p"), "--cache", str(tmp_path / "c"), "--per-day", "2", "--per-account", "3",
+            *DAYS]
+    assert cli.main(args) == 0
+    out = capsys.readouterr().out
+    assert len(list((tmp_path / "p" / "7").iterdir())) == 3
+    assert "days: 4 of 4 searched" in out and "min 0, max 2, days with none 2" in out
+    assert "accounts: 1 (most from one: 3)" in out
+
+
+def test_without_caps_the_summary_has_no_accounts_line(tmp_path, monkeypatch, capsys):
+    obs, files = _prolific()
+    _wire(monkeypatch, obs, files, FakeTime())
+    assert cli.main(["photos", str(tmp_path / "p"), "--cache", str(tmp_path / "c")]) == 0
+    out = capsys.readouterr().out
+    assert "downloaded: 7" in out and "accounts:" not in out and "not downloaded" not in out
+
+
+@pytest.mark.parametrize("extra,msg", [
+    (["--per-account", "0"], "--per-account must be 1 or more"),
+    (["--per-observation", "-1"], "--per-observation must be 1 or more"),
+])
+def test_cap_errors_exit_2_before_any_request(tmp_path, monkeypatch, capsys, extra, msg):
+    obs, files = _prolific()
+    api_calls, cdn = _wire(monkeypatch, obs, files, FakeTime())
+    assert cli.main(["photos", str(tmp_path / "p"), "--cache", str(tmp_path / "c"), *extra]) == 2
+    assert msg in capsys.readouterr().err
+    assert api_calls == [] and cdn.calls == [] and not (tmp_path / "p").exists()
