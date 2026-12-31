@@ -318,7 +318,7 @@ def cmd_photos(args: argparse.Namespace) -> int:
     per_day = []  # [day, photos had that day (saved now or before)], oldest day first
     try:
         for day in days:
-            if fetcher.downloaded >= args.max_photos:  # before asking for a day it can't take from
+            if len(credits) >= args.max_photos:  # before asking for a day it can't take from
                 full = True
                 break
             query = dict(_query(args), per_page=args.per_page)
@@ -327,7 +327,7 @@ def cmd_photos(args: argparse.Namespace) -> int:
             per_day.append([day, 0])
             observations = client.iter_observations(query, max_pages=args.pages)
             for o, p in ((o, p) for o in observations for p in o.get("photos") or []):
-                if fetcher.downloaded >= args.max_photos:
+                if len(credits) >= args.max_photos:  # photos had, like the other caps: a rerun stops in the same place
                     full = True
                     break
                 seen += 1
@@ -464,7 +464,7 @@ def main(argv: list[str] | None = None) -> int:
     ph.add_argument("--per-page", type=int, default=200)
     ph.add_argument("--daily-cap", type=int, default=DEFAULT_DAILY_CAP)
     ph.add_argument("--size", choices=SIZES, default="medium", help="photo size (default medium, about 500 px)")
-    ph.add_argument("--max-photos", type=int, default=200, help="download at most this many (default 200)")
+    ph.add_argument("--max-photos", type=int, default=200, help="at most this many photos in the run, photos already in PHOTO_DIR included (default 200)")
     ph.add_argument("--every-days", type=int, metavar="N",
                     help="spread the sample: search every Nth upload day from --created-d1 to --created-d2, "
                          "each day on its own (--pages is then per day)")
