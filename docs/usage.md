@@ -65,6 +65,19 @@ Takes every photo in `PHOTO_DIR`, makes the kinds of copies people make (re-save
 
 Point it at a folder of photos you know are real (photos uploaded before 2022, when AI image generators weren't common yet, are a fair bet) and it counts how many the detector rates as likely AI anyway, once for the whole photo and once for a centre crop (the middle half of the width and height, `--crop` to change it), with 95% intervals. Crops matter because that's where these detectors tend to go wrong. It also prints how the scores spread out, so you can see what a different `--threshold` would do without running it again. Takes the same `--model` and `--revision` as `aiscore`; nothing is written to disk.
 
+## Run the whole measurement
+
+    pip install -r requirements-ai.txt
+    python -m inatcheck eval ./eval-run
+
+Runs everything above in one go, the same way every time, and prints each step's summary:
+
+1. `census` on the newest uploads (`--census-pages`, default 50), saved as `census.json`;
+2. a near-duplicate sample: up to 500 photos uploaded September to October 2026, spread over every 3rd day, one per observation and at most 5 per account, then `dups` and `bench` on it;
+3. a detector sample: up to 520 photos uploaded 2019 to 2021, spread over every 30th day with the same caps, then `aibench` on it (`--skip-ai` downloads them without running the detector; the same command without it later adds the detector to that folder, with no new downloads).
+
+The windows and caps are fixed in the code, so two runs measure the same thing; `--q2-photos`, `--q3-photos` and `--pages-per-day` set the sizes. It wants a new or empty folder (hidden files such as `.DS_Store` don't count), and saves its settings there: run the same command again, with the same `--cache`, and it carries on where it stopped and picks the same photos. A folder filled any other way, or with other settings, is refused. At the default sizes that's at most about 170 API requests and 1,020 photo downloads, each at least a second apart, so expect 20 minutes or more.
+
 ## How it works
 
 Each photo gets two 64-bit perceptual hashes (a DCT hash and a difference hash). Two photos count as the same picture when both hashes are close (Hamming distance at most 10 and 12 by default; both are options). Re-encoding, resizing, brightness and grayscale barely move the hashes; small crops move them more, and large crops or mirrored copies aren't found by hashes at all.
