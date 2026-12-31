@@ -4,7 +4,7 @@
     python -m inatcheck census [--cache DIR] [--pages N] [filters] [--out FILE] [--json]
     python -m inatcheck aiscore PHOTO_DIR [--model ID] [--revision REV] [--threshold X] [--json]
     python -m inatcheck photos PHOTO_DIR [--cache DIR] [--pages N] [filters] [--size S] [--max-photos N]
-                               [--every-days N [--per-day N]]
+                               [--every-days N [--per-day N]] [--per-account N] [--per-observation N]
     python -m inatcheck bench PHOTO_DIR [--distractors DIR] [--max-phash N] [--max-dhash N] [--json]
     python -m inatcheck aibench PHOTO_DIR [--model ID] [--revision REV] [--threshold X] [--crop F] [--json]
 
@@ -26,7 +26,9 @@ search returns into PHOTO_DIR/<account id>/<photo id>.jpg, for dups and
 aiscore (read-only, polite, capped), and lists each one with its licence and
 author in PHOTO_DIR/attribution.csv. --every-days N spreads the sample over
 the upload window (every Nth day, newest photos of each day), --per-day caps
-each day. See inatcheck/photos.py.
+each day. --per-account and --per-observation cap how many photos one
+account or one observation gives, so a few prolific accounts can't fill
+the sample. See inatcheck/photos.py.
 
 bench: measures the near-duplicate finder on the photos in a folder: edits
 each one the ways copies usually are and counts how often the copy is found
@@ -302,10 +304,16 @@ def cmd_photos(args: argparse.Namespace) -> int:
     if args.per_day is not None and (args.every_days is None or args.per_day < 1):
         print("--per-day needs --every-days and must be 1 or more", file=sys.stderr)
         return 2
+    for name in ("per_account", "per_observation"):
+        if getattr(args, name) is not None and getattr(args, name) < 1:
+            print(f"--{name.replace('_', '-')} must be 1 or more", file=sys.stderr)
+            return 2
     root = Path(args.photo_dir)
     client = make_client(cache_dir=args.cache, daily_cap=args.daily_cap)
     fetcher = make_fetcher(cache_dir=args.cache)
     seen, skipped, stopped, full, in_a_row = 0, Counter(), None, False, 0
+    # photos had (saved now or before) per account and per observation, over the whole run
+    per_account, per_observation = Counter(), Counter()
     credits = []  # one row per photo in the folder, saved now or before
     per_day = []  # [day, photos had that day (saved now or before)], oldest day first
     try:
@@ -328,11 +336,20 @@ def cmd_photos(args: argparse.Namespace) -> int:
                     skipped[skip_reason(p) or "other host or url"] += 1
                     continue
                 dest = photo_path(root, o, p, url)
+                account, obs_id = dest.parent.name, o.get("id")
+                if args.per_account is not None and per_account[account] >= args.per_account:
+                    skipped["per-account cap"] += 1
+                    continue
+                if args.per_observation is not None and per_observation[obs_id] >= args.per_observation:
+                    skipped["per-observation cap"] += 1
+                    continue
                 try:
                     if not fetcher.fetch(url, dest):
                         skipped["already downloaded"] += 1
                     credits.append(attribution_row(root, o, p, dest))
                     per_day[-1][1] += 1
+                    per_account[account] += 1
+                    per_observation[obs_id] += 1
                     in_a_row = 0  # saved now or before: either way the run isn't stuck
                     if args.per_day is not None and per_day[-1][1] >= args.per_day:
                         break  # this day is done (no request for a page it won't use); next day
@@ -366,6 +383,9 @@ def cmd_photos(args: argparse.Namespace) -> int:
                   if counts else "")
         print(f"days: {len(per_day)} of {len(days)} searched, every {args.every_days} days from {days[0]} "
               f"to {days[-1]}{spread}")
+    if (args.per_account is not None or args.per_observation is not None) and per_account:
+        print(f"accounts: {len(per_account)} (most from one: {max(per_account.values())}), "
+              f"observations: {len(per_observation)} (most from one: {max(per_observation.values())})")
     print(f"requests: {client.requests_made} new API, {client.cache_hits} API from cache; "
           f"photo data this hour {hour_b / 1e6:.1f} MB, today {day_b / 1e6:.1f} MB (UTC)")
     if listed is not None:
@@ -450,6 +470,10 @@ def main(argv: list[str] | None = None) -> int:
                          "each day on its own (--pages is then per day)")
     ph.add_argument("--per-day", type=int, metavar="N",
                     help="with --every-days: at most N photos from each day")
+    ph.add_argument("--per-account", type=int, metavar="N",
+                    help="at most N photos from any one account in this run (photos already on disk count)")
+    ph.add_argument("--per-observation", type=int, metavar="N",
+                    help="at most N photos from any one observation in this run")
     for name, help_text in CENSUS_FILTERS.items():
         ph.add_argument("--" + name.replace("_", "-"), dest=name, help=help_text)
     ph.set_defaults(func=cmd_photos)

@@ -47,6 +47,8 @@ Only photos with a Creative Commons licence are downloaded, and only from iNatur
 
 The newest photos of a long window all come from its last few days. To spread a sample over the whole window, add `--every-days N`: it searches every Nth upload day from `--created-d1` to `--created-d2` on its own (oldest first, `--pages` per day), and `--per-day` caps how many photos each day gives. The summary says how many days it got to and how many photos each one gave.
 
+A few accounts upload a lot, and one observation can hold a dozen photos of the same animal. `--per-account N` and `--per-observation N` cap how many photos any one account or observation gives in a run (photos already in `PHOTO_DIR` count, so a rerun takes the same ones), and the summary says how many accounts and observations the photos came from. `--per-account 5 --per-observation 1` gives a sample no single account can fill.
+
 ## How good is the duplicate finder on my photos?
 
     python -m inatcheck bench PHOTO_DIR --distractors OTHER_DIR
