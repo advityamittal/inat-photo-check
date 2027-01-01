@@ -63,7 +63,7 @@ To get those distractors for a folder `photos` made:
 
 It looks up what each photo in `PHOTO_DIR` is identified as (from the observation links in its `attribution.csv`), then downloads up to `--per-taxon` photos of the same taxon into `OTHER_DIR`: one per observation and one per account per taxon, never from an observation in `PHOTO_DIR` or from an account that has a photo of that taxon there (its photos of other taxa are fine). Two photos of the same bird by different people are the hard case for a duplicate finder, which is the point. `--created-d1` / `--created-d2` keep them to the same upload window, and `--per-account` and `--max-photos` cap them like in `photos`. Same politeness, credits file and rules about hidden and unlicensed photos as `photos`. A photo identified only to genus or family gets distractors from anywhere in that group; the summary says how many taxa were species.
 
-It also writes `OTHER_DIR/taxa.csv`, the taxon of every photo in both folders (a distractor gets the taxon it was picked for). Give that to `bench` and it also counts false links only among pairs of photos of the same taxon, with a 95% interval, in all and across accounts:
+It also writes `OTHER_DIR/taxa.csv`, the taxon of every photo in both folders (a distractor gets the taxon it was picked for). Give that to `bench` and it also counts false links only among pairs of photos of the same taxon, with a 95% interval, in all and across accounts. The interval treats every pair as independent, which they aren't quite (each photo sits in several pairs of its taxon, so one look-alike photo can make a few links), so if the links bunch up in a few taxa read it as a bit too narrow:
 
     python -m inatcheck bench PHOTO_DIR --distractors OTHER_DIR --taxa OTHER_DIR/taxa.csv
 

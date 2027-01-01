@@ -101,7 +101,9 @@ def test_to_8bit_scales_each_high_bit_depth_mode():
     as_int = Image.fromarray(gray.astype(np.int32) * 257)             # mode I, 16-bit range
     as_float = Image.fromarray(gray.astype(np.float32) / 255)          # mode F, 0..1
     small_int = Image.fromarray(gray.astype(np.int32))                 # mode I, already 0..255
-    for im in (sixteen_bit(synthetic_photo(4)), as_int, as_float, small_int):
+    big_endian = Image.frombytes("I;16B", (gray.shape[1], gray.shape[0]),
+                                 (gray.astype(np.uint16) * 257).astype(">u2").tobytes())  # e.g. a TIFF
+    for im in (sixteen_bit(synthetic_photo(4)), big_endian, as_int, as_float, small_int):
         out = to_8bit(im)
         assert out.mode == "L", im.mode
         assert np.abs(np.asarray(out, dtype=int) - gray).max() <= 1, im.mode

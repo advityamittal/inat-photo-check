@@ -388,6 +388,11 @@ def test_taxa_file_keeps_rows_whose_file_is_still_there(tmp_path):
     # a rerun stopped before reaching 8/8.jpg; 1/1.jpg's taxon changed; 9/9.jpg is gone
     assert write_taxa(d, [row("originals", "1/1.jpg", 6)], roots) == 2
     assert read_taxa(d / "taxa.csv") == {("distractors", "8/8.jpg"): 5, ("originals", "1/1.jpg"): 6}
+    # opened and saved in Excel: BOM + CRLF; the old rows still have to count on the next run
+    excel = (d / "taxa.csv").read_text().replace("\n", "\r\n").encode("utf-8-sig")
+    (d / "taxa.csv").write_bytes(excel)
+    assert write_taxa(d, [], roots) == 2
+    assert read_taxa(d / "taxa.csv") == {("distractors", "8/8.jpg"): 5, ("originals", "1/1.jpg"): 6}
 
 
 def test_read_taxa_skips_rows_without_a_taxon_and_needs_its_columns(tmp_path):
