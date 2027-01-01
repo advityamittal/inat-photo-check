@@ -17,20 +17,31 @@ says how many taxa were species.
 Per taxon it takes at most `per_taxon` photos, one per observation and one
 per account, never from an observation that has an original or from an
 account with an original of that taxon (its photos of other taxa are fine).
+
+It also writes OUT_DIR/taxa.csv: the taxon of every original and every
+distractor (a distractor gets the taxon it was picked for), so `bench
+--taxa` can count false links per pair of photos of the same taxon, the
+hard case, instead of per pair of any two photos.
 """
 
 from __future__ import annotations
 
 import csv
+import io
 from pathlib import Path
 
+from .client import _write_atomic
 from .photos import ATTRIBUTION_FILE
 
 ID_BATCH = 200  # ids per lookup request (the API's page size)
 
+TAXA_FILE = "taxa.csv"
+TAXA_FIELDS = ("folder", "file", "observation_id", "taxon_id", "rank")
+FOLDERS = ("originals", "distractors")  # `folder` values: PHOTO_DIR and OUT_DIR
+
 
 def read_originals(root: Path) -> list[dict]:
-    """Observation and account id of each photo listed in ROOT/attribution.csv that is still there.
+    """File, observation and account id of each photo listed in ROOT/attribution.csv that is still there.
 
     Rows whose file is gone or whose observation link has no id are left out.
     """
@@ -44,7 +55,7 @@ def read_originals(root: Path) -> list[dict]:
         tail = (r.get("observation_url") or "").rstrip("/").rsplit("/", 1)[-1]
         if not tail.isdigit():
             continue
-        out.append({"observation_id": int(tail), "account_id": r.get("account_id") or "-"})
+        out.append({"file": r["file"], "observation_id": int(tail), "account_id": r.get("account_id") or "-"})
     return out
 
 
@@ -72,3 +83,47 @@ def group_by_taxon(originals: list[dict], taxa: dict) -> dict[int, dict]:
         g["observations"].add(o["observation_id"])
         g["accounts"].add(str(o["account_id"]))
     return dict(sorted(groups.items()))
+
+
+def write_taxa(out: Path, rows: list[dict], roots: dict[str, Path]) -> int:
+    """Merge `rows` into OUT_DIR/taxa.csv, one row per (folder, file); return its row count.
+
+    `roots` maps each folder name to its path. Rows from an earlier run are
+    kept while their file is still there (a rerun stopped early still lists
+    what is on disk); a file listed again gets this run's row.
+    """
+    path = Path(out) / TAXA_FILE
+    merged: dict[tuple[str, str], dict] = {}
+    if path.exists():
+        with open(path, newline="", encoding="utf-8-sig") as f:
+            for r in csv.DictReader(f):
+                folder, file = r.get("folder") or "", r.get("file") or ""
+                if folder in roots and file and (Path(roots[folder]) / file).is_file():
+                    merged[(folder, file)] = {k: r.get(k) or "" for k in TAXA_FIELDS}
+    for r in rows:
+        merged[(r["folder"], r["file"])] = {k: str(r.get(k, "")) for k in TAXA_FIELDS}
+    buf = io.StringIO()
+    w = csv.DictWriter(buf, fieldnames=TAXA_FIELDS, lineterminator="\n")
+    w.writeheader()
+    for key in sorted(merged):
+        w.writerow(merged[key])
+    _write_atomic(path, buf.getvalue().encode("utf-8"))
+    return len(merged)
+
+
+def read_taxa(path: Path) -> dict[tuple[str, str], int]:
+    """{(folder, file): taxon id} from a taxa.csv; rows without a numeric taxon id are left out.
+
+    Raises ValueError if the header lacks folder, file or taxon_id.
+    """
+    with open(path, newline="", encoding="utf-8-sig") as f:
+        reader = csv.DictReader(f)
+        missing = [k for k in ("folder", "file", "taxon_id") if k not in (reader.fieldnames or [])]
+        if missing:
+            raise ValueError(f"{Path(path).name} has no {', '.join(missing)} column")
+        out = {}
+        for r in reader:
+            t = (r.get("taxon_id") or "").strip()
+            if r.get("folder") in FOLDERS and r.get("file") and t.isdigit():
+                out[(r["folder"], r["file"])] = int(t)
+    return out

@@ -150,6 +150,55 @@ def test_summary_lists_at_most_show_pairs():
     assert "different photos joined: 10 of 10 pairs" in text and "... 7 more (--json lists all)" in text
 
 
+def test_same_taxon_pairs_and_links_are_counted_apart():
+    b = Bench()
+    b.add_original("a/1.jpg", "a", synthetic_photo(1))
+    b.add_original("a/2.jpg", "a", synthetic_photo(2))
+    b.add_original("b/3.jpg", "b", synthetic_photo(3))
+    b.add_original("c/4.jpg", "c", synthetic_photo(4))
+    b.add_original("e/5.jpg", "e", synthetic_photo(5))
+    b.add_distractor("distractor:d/1.jpg", "d", EDITS["jpeg_q60"](synthetic_photo(1)))  # looks like a/1.jpg
+    b.add_distractor("distractor:d/4.jpg", "d", EDITS["jpeg_q60"](synthetic_photo(4)))  # looks like c/4.jpg
+    b.add_distractor("distractor:x/9.jpg", "x", synthetic_photo(9))
+    b.add_distractor("distractor:y/5.jpg", "y", EDITS["jpeg_q60"](synthetic_photo(5)))  # looks like e/5.jpg
+    # taxon 7: a/1, a/2, b/3, distractor d/1; taxon 8: c/4, x/9; d/4 is another taxon; e/5 and y/5 have none
+    taxa = {"a/1.jpg": 7, "a/2.jpg": 7, "b/3.jpg": 7, "distractor:d/1.jpg": 7,
+            "c/4.jpg": 8, "distractor:x/9.jpg": 8, "distractor:d/4.jpg": 9}
+    r = b.result(taxa=taxa)
+    st = r["same_taxon"]
+    # taxon 7: 4 photos -> 6 pairs, 5 across accounts (a/1 ~ a/2 is the same account); taxon 8: 1 pair
+    assert st["pairs"] == 7 and st["cross_account_pairs"] == 6
+    assert st["taxa"] == 3 and st["photos_with_taxon"] == 7
+    links = {tuple(j["photos"]): j["same_taxon"] for j in r["joined"]}
+    assert links == {("a/1.jpg", "distractor:d/1.jpg"): True, ("c/4.jpg", "distractor:d/4.jpg"): False,
+                     ("e/5.jpg", "distractor:y/5.jpg"): False}  # two photos without a taxon aren't "the same"
+    assert st["joined"] == 1 and st["cross_account_joined"] == 1
+    lo, hi = wilson(1, 7)
+    assert st["per_1000"] == round(1000 / 7, 3) and st["ci95_per_1000"] == [round(1000 * lo, 3), round(1000 * hi, 3)]
+    assert r["pairs"] == 36  # the all-pairs count doesn't change
+    text = format_result(r)
+    assert ("same taxon: 1 joined of 7 pairs (142.857 per 1,000, 95% CI "
+            f"{1000 * lo:.3f}-{1000 * hi:.3f}); across accounts 1 of 6") in text
+    assert "  photos with a taxon: 7 of 9, taxa: 3" in text
+
+
+def test_a_same_account_same_taxon_link_counts_but_not_across_accounts():
+    b = Bench()
+    b.add_original("a/1.jpg", "a", synthetic_photo(1))
+    b.add_original("a/2.jpg", "a", EDITS["jpeg_q60"](synthetic_photo(1)))  # one photographer's burst shot
+    st = b.result(taxa={"a/1.jpg": 7, "a/2.jpg": 7})["same_taxon"]
+    assert (st["pairs"], st["cross_account_pairs"], st["joined"], st["cross_account_joined"]) == (1, 0, 1, 0)
+
+
+def test_no_taxa_no_same_taxon_numbers_and_no_pairs_says_so():
+    b = _bench(3)
+    assert "same_taxon" not in b.result()
+    assert "same taxon" not in format_result(b.result())
+    r = b.result(taxa={"u0/0.jpg": 7})  # one photo of a taxon: no pair
+    assert r["same_taxon"]["pairs"] == 0 and r["same_taxon"]["per_1000"] is None
+    assert "same taxon: no pairs" in format_result(r)
+
+
 # --- command line -------------------------------------------------------------
 
 def _tree(tmp_path):
@@ -200,3 +249,27 @@ def test_bench_command_errors(tmp_path, capsys):
     (root / "empty").mkdir()
     assert cli.main(["bench", str(root / "empty")]) == 2
     assert "no readable photos" in capsys.readouterr().err
+
+
+def test_bench_command_with_taxa(tmp_path, capsys):
+    root = _tree(tmp_path)
+    (root / "d" / "taxa.csv").write_text("folder,file,observation_id,taxon_id,rank\n"
+                                         "originals,u1/1.jpg,1,7,species\n"
+                                         "distractors,x/1.jpg,2,7,species\n"
+                                         "distractors,x/60.png,3,7,species\n"
+                                         "originals,u3/3.jpg,4,8,species\n")
+    assert cli.main(["bench", str(root / "o"), "--distractors", str(root / "d"),
+                     "--taxa", str(root / "d" / "taxa.csv"), "--json"]) == 0
+    data = json.loads(capsys.readouterr().out)
+    # the distractors' rows are matched with their "distractor:" ids
+    assert data["same_taxon"]["pairs"] == 3 and data["same_taxon"]["joined"] == 1
+    assert data["joined"][0]["same_taxon"] is True
+
+
+def test_bench_command_taxa_errors(tmp_path, capsys):
+    root = _tree(tmp_path)
+    assert cli.main(["bench", str(root / "o"), "--taxa", str(root / "nope.csv")]) == 2
+    assert "couldn't read --taxa" in capsys.readouterr().err
+    (root / "bad.csv").write_text("file,taxon\nu1/1.jpg,7\n")
+    assert cli.main(["bench", str(root / "o"), "--taxa", str(root / "bad.csv")]) == 2
+    assert "has no folder, taxon_id column" in capsys.readouterr().err

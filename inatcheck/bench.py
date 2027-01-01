@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import io
 import math
+from collections import Counter
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -103,7 +104,8 @@ class Bench:
         h = hashes(img)
         self.distractors.append((photo_id, account, h["phash"], h["dhash"]))
 
-    def result(self) -> dict:
+    def result(self, taxa: dict | None = None) -> dict:
+        """Every number. `taxa` ({photo id: taxon id}) adds false links among same-taxon pairs."""
         everyone = self.originals + self.distractors
         n = len(self.originals)
         all_p = np.array([x[2] for x in everyone], dtype=np.uint64)
@@ -129,11 +131,44 @@ class Bench:
                    "with_distractor": j >= n,  # pairs are i < j, distractors come after originals
                    "phash": dp, "dhash": dd}
                   for i, j, dp, dd in index.pairs()]
-        return {"thresholds": {"phash": self.max_phash, "dhash": self.max_dhash},
-                "originals": n, "accounts": len({o[1] for o in self.originals}),
-                "distractors": len(self.distractors),
-                "edits": per_edit,
-                "pairs": m * (m - 1) // 2, "joined": joined}
+        out = {"thresholds": {"phash": self.max_phash, "dhash": self.max_dhash},
+               "originals": n, "accounts": len({o[1] for o in self.originals}),
+               "distractors": len(self.distractors),
+               "edits": per_edit,
+               "pairs": m * (m - 1) // 2, "joined": joined}
+        if taxa is not None:
+            out["same_taxon"] = _same_taxon(everyone, joined, taxa)
+        return out
+
+
+def _same_taxon(everyone: list, joined: list, taxa: dict) -> dict:
+    """False links among pairs of photos of the same taxon (the hard case); marks each joined pair.
+
+    A photo missing from `taxa` is in no same-taxon pair. Pairs are counted
+    in all and across accounts, since a link across accounts is the one that
+    would point a curator at someone else's photo.
+    """
+    tx = {pid: taxa.get(pid) for pid, *_ in everyone}
+    by_taxon: dict[int, Counter] = {}
+    for pid, acc, *_ in everyone:
+        if tx[pid] is not None:
+            by_taxon.setdefault(tx[pid], Counter())[acc] += 1
+    pairs = cross_pairs = 0
+    for accounts in by_taxon.values():
+        k = sum(accounts.values())
+        pairs += k * (k - 1) // 2
+        cross_pairs += k * (k - 1) // 2 - sum(a * (a - 1) // 2 for a in accounts.values())
+    hits = cross = 0
+    for x in joined:
+        a, b = (tx[p] for p in x["photos"])
+        x["same_taxon"] = a is not None and a == b
+        hits += x["same_taxon"]
+        cross += x["same_taxon"] and x["cross_account"]
+    lo, hi = wilson(hits, pairs)
+    return {"photos_with_taxon": sum(v is not None for v in tx.values()), "taxa": len(by_taxon),
+            "pairs": pairs, "cross_account_pairs": cross_pairs, "joined": hits, "cross_account_joined": cross,
+            "per_1000": round(1000 * hits / pairs, 3) if pairs else None,
+            "ci95_per_1000": [round(1000 * lo, 3), round(1000 * hi, 3)]}
 
 
 def format_result(r: dict, skipped: int = 0, show: int = 20) -> str:
@@ -158,6 +193,17 @@ def format_result(r: dict, skipped: int = 0, show: int = 20) -> str:
         lines.append(f"  [{tag}] {x['photos'][0]} ~ {x['photos'][1]} (phash {x['phash']}, dhash {x['dhash']})")
     if len(j) > show:
         lines.append(f"  ... {len(j) - show} more (--json lists all)")
+    st = r.get("same_taxon")
+    if st is not None:
+        if st["pairs"]:
+            lo, hi = st["ci95_per_1000"]
+            lines.append(f"same taxon: {st['joined']} joined of {st['pairs']} pairs ({st['per_1000']:.3f} per 1,000, "
+                         f"95% CI {lo:.3f}-{hi:.3f}); across accounts {st['cross_account_joined']} of "
+                         f"{st['cross_account_pairs']}")
+        else:
+            lines.append("same taxon: no pairs")
+        lines.append(f"  photos with a taxon: {st['photos_with_taxon']} of {r['originals'] + r['distractors']}, "
+                     f"taxa: {st['taxa']}")
     if j:
         lines.append("  some of these may be real duplicates in the folder: look at each before calling it a false link")
     return "\n".join(lines)

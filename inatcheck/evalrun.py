@@ -8,7 +8,8 @@
    then distractors: a few photos of each sample photo's taxon from other
    accounts, uploaded in the same window (the hard case: same species,
    different picture); then `dups` (real duplicates in the sample) and
-   `bench` (the finder measured on the sample, with the distractors);
+   `bench` (the finder measured on the sample, with the distractors, and
+   false links counted per pair of photos of the same taxon);
 3. q3: photos uploaded before 2022 (presumed real), spread over every 30th
    day with the same caps, then `aibench` (the detector's false positives).
 
@@ -94,7 +95,7 @@ def steps(out: str, cache: str, s: dict, daily_cap: int, skip_ai: bool = False) 
                             "--per-taxon", str(d["per_taxon"]), "--per-account", str(d["per_account"]),
                             "--max-photos", str(d["photos"])]),
         ("q2 dups", ["dups", q2]),
-        ("q2 bench", ["bench", q2, "--distractors", q2d]),
+        ("q2 bench", ["bench", q2, "--distractors", q2d, "--taxa", f"{q2d}/taxa.csv"]),
         ("q3 photos", _photos_args(q3, cache, s["q3"], s["pages_per_day"], daily_cap)),
     ]
     if not skip_ai:

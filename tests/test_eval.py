@@ -133,7 +133,8 @@ def test_the_plan_is_the_preregistered_one():
     assert dict(zip(qd[3::2], qd[4::2])) == {"--cache": "cache", "--daily-cap": "8000", "--created-d1": "2026-09-01",
                                              "--created-d2": "2026-10-31", "--per-taxon": "4",
                                              "--per-account": "5", "--max-photos": "2000"}
-    assert plan["q2 bench"] == ["bench", "out/q2", "--distractors", "out/q2-distractors"]
+    assert plan["q2 bench"] == ["bench", "out/q2", "--distractors", "out/q2-distractors",
+                                "--taxa", "out/q2-distractors/taxa.csv"]
     assert plan["q2 dups"] == ["dups", "out/q2"]  # real duplicates in the sample itself
     assert plan["q3 aibench"] == ["aibench", "out/q3"]
     assert "q3 aibench" not in dict(steps("out", "cache", s, 8000, skip_ai=True))
@@ -147,7 +148,7 @@ def test_eval_runs_every_step_into_a_new_folder(tmp_path, monkeypatch, capsys):
     out = tmp_path / "run1"
     assert cli.main(["eval", str(out), "--cache", str(tmp_path / "c"), *SMALL]) == 0
     text = capsys.readouterr().out
-    assert text.startswith(f"inatcheck eval 0.10.0 (new run into {out})\n")
+    assert text.startswith(f"inatcheck eval 0.11.0 (new run into {out})\n")
     assert ("q2: uploaded 2026-09-01..2026-10-31, every 3 days, <= 1 per day, <= 1 per observation, "
             "<= 5 per account, up to 6 photos") in text
     assert ("q2 distractors: same taxon as a q2 photo, same upload window, other accounts, <= 2 per taxon, "
@@ -173,6 +174,8 @@ def test_eval_runs_every_step_into_a_new_folder(tmp_path, monkeypatch, capsys):
     assert len(qd) == 4 and not {p.parent.name for p in qd} & {p.parent.name for p in q2}
     assert "taxa: 2 (species 2, other ranks 0)" in text and "distractors: 4 photos into" in text
     assert "originals: 6 (from 2 accounts), distractors: 4, unreadable: 0" in text
+    # bench counted pairs within each taxon: (q2 photos of it + its 2 distractors) choose 2, summed
+    assert "\nsame taxon: " in text and "  photos with a taxon: 10 of 10, taxa: 2" in text
     assert len(made) == 1  # one detector, for aibench
 
 
@@ -184,7 +187,7 @@ def test_the_same_command_again_continues_and_downloads_nothing_new(tmp_path, mo
     capsys.readouterr()
     assert cli.main(args) == 0
     text = capsys.readouterr().out
-    assert text.startswith(f"inatcheck eval 0.10.0 (continuing the run in {out})\n")
+    assert text.startswith(f"inatcheck eval 0.11.0 (continuing the run in {out})\n")
     assert _photos(out) == before and len(cdn.calls) == n_cdn and len(api_calls) == n_api
     assert "complete\n" in text
 

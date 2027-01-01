@@ -72,7 +72,7 @@ from .aiscore import (DEFAULT_MODEL, DEFAULT_THRESHOLD, Detector, MissingExtras,
                       UnknownLabels)
 from .bench import Bench, format_result
 from .census import format_summary, summarize, to_json
-from .distractors import group_by_taxon, lookup_taxa, read_originals
+from .distractors import TAXA_FILE, group_by_taxon, lookup_taxa, read_originals, read_taxa, write_taxa
 from .evalrun import DEFAULTS as EVAL_DEFAULTS
 from .evalrun import SETTINGS_FILE, settings, steps
 from .client import DEFAULT_DAILY_CAP, APIError, BudgetExceeded, INatClient
@@ -215,7 +215,16 @@ def cmd_bench(args: argparse.Namespace) -> int:
     if not bench.originals:
         print(f"no readable photos in {root}", file=sys.stderr)
         return 2
-    result = bench.result()
+    taxa = None
+    if args.taxa:
+        try:
+            listed = read_taxa(Path(args.taxa))
+        except (OSError, ValueError, csv.Error, UnicodeDecodeError) as e:
+            print(f"couldn't read --taxa {args.taxa}: {type(e).__name__}: {e}", file=sys.stderr)
+            return 2
+        # keyed like bench's photo ids: originals by path, distractors with their prefix
+        taxa = {("distractor:" if folder == "distractors" else "") + file: t for (folder, file), t in listed.items()}
+    result = bench.result(taxa=taxa)
     if args.json:
         print(json.dumps(dict(result, skipped=skipped), indent=2))
     else:
@@ -441,7 +450,7 @@ def cmd_distractors(args: argparse.Namespace) -> int:
     original_obs = {o["observation_id"] for o in originals}
     taxa, groups = {}, {}
     seen, skipped, passed, stopped, full, in_a_row = 0, Counter(), Counter(), None, False, 0
-    per_taxon, per_account, credits = Counter(), Counter(), []
+    per_taxon, per_account, credits, taxon_rows = Counter(), Counter(), [], []
     searched = 0
     try:
         taxa = lookup_taxa(client, original_obs)
@@ -491,6 +500,8 @@ def cmd_distractors(args: argparse.Namespace) -> int:
                             break
                         continue
                     credits.append(attribution_row(out, o, p, dest))
+                    taxon_rows.append({"folder": "distractors", "file": credits[-1]["file"],
+                                       "observation_id": o.get("id"), "taxon_id": taxon, "rank": g["rank"]})
                     per_taxon[taxon] += 1
                     per_account[account] += 1
                     used_accounts.add(account)
@@ -510,6 +521,15 @@ def cmd_distractors(args: argparse.Namespace) -> int:
             listed = update_attribution(out, credits)
         except (OSError, csv.Error, UnicodeDecodeError) as e:
             credit_error = f"{type(e).__name__}: {e}"
+    # every photo's taxon, for `bench --taxa`; written even when nothing was added
+    originals_rows = [{"folder": "originals", "file": o["file"], "observation_id": o["observation_id"],
+                       "taxon_id": taxa[o["observation_id"]][0], "rank": taxa[o["observation_id"]][1]}
+                      for o in originals if o["observation_id"] in taxa]
+    taxa_listed = taxa_error = None
+    try:
+        taxa_listed = write_taxa(out, originals_rows + taxon_rows, {"originals": root, "distractors": out})
+    except (OSError, csv.Error, UnicodeDecodeError) as e:
+        taxa_error = f"{type(e).__name__}: {e}"
     species = sum(1 for g in groups.values() if g["rank"] == "species")
     no_taxon = len(original_obs) - len(original_obs & set(taxa))
     print(f"originals: {len(originals)} photos from {len(original_obs)} observations in {root}; "
@@ -531,6 +551,10 @@ def cmd_distractors(args: argparse.Namespace) -> int:
         print(f"credits: {listed} photos listed in {out / ATTRIBUTION_FILE}")
     if credit_error:
         print(f"credits: couldn't update {out / ATTRIBUTION_FILE}, left it as it was ({credit_error})")
+    if taxa_listed is not None:
+        print(f"taxa: {taxa_listed} photos listed in {out / TAXA_FILE} (for bench --taxa)")
+    if taxa_error:
+        print(f"taxa: couldn't update {out / TAXA_FILE}, left it as it was ({taxa_error})")
     if full:
         print(f"stopped at --max-photos {args.max_photos}")
     if stopped:
@@ -690,6 +714,9 @@ def main(argv: list[str] | None = None) -> int:
     b = sub.add_parser("bench", help="measure the near-duplicate finder on photos in a local folder")
     b.add_argument("photo_dir", help="the originals: PHOTO_DIR/<account>/<photo>.jpg")
     b.add_argument("--distractors", help="more photos (same layout) that should NOT match the originals")
+    b.add_argument("--taxa", metavar="FILE",
+                   help=f"each photo's taxon ({TAXA_FILE}, written by `distractors`): also count false links "
+                        "per pair of photos of the same taxon")
     b.add_argument("--max-phash", type=int, default=DEFAULT_MAX_PHASH)
     b.add_argument("--max-dhash", type=int, default=DEFAULT_MAX_DHASH)
     b.add_argument("--json", action="store_true", help="every number and every joined pair")
