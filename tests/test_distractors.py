@@ -1,5 +1,6 @@
 """Same-taxon distractors, on a fake API and a fake photo host (no network, synthetic images)."""
 
+import csv
 import io
 import json
 from urllib.parse import parse_qsl, urlsplit
@@ -8,7 +9,7 @@ import pytest
 
 from inatcheck import cli
 from inatcheck.client import INatClient
-from inatcheck.distractors import group_by_taxon, lookup_taxa, read_originals
+from inatcheck.distractors import TAXA_FIELDS, group_by_taxon, lookup_taxa, read_originals, read_taxa, write_taxa
 from inatcheck.photos import MediaFetcher, photo_url, update_attribution
 from fixtures import synthetic_photo
 
@@ -117,7 +118,7 @@ def test_read_originals_skips_gone_files_and_odd_links(tmp_path):
     (root / "2" / "120.jpg").unlink()  # listed, but gone
     text = (root / "attribution.csv").read_text().replace("observations/13", "observations/")
     (root / "attribution.csv").write_bytes(b"\xef\xbb\xbf" + text.replace("\n", "\r\n").encode())  # Excel's way
-    assert read_originals(root) == [{"observation_id": 11, "account_id": "1"}]
+    assert read_originals(root) == [{"file": "1/110.jpg", "observation_id": 11, "account_id": "1"}]
 
 
 def test_lookup_taxa_asks_200_ids_at_a_time_and_skips_observations_without_one(tmp_path):
@@ -338,3 +339,74 @@ def test_a_cap_reached_at_the_end_of_a_taxon_asks_for_no_further_taxon(tmp_path,
     assert [q["taxon_id"] for q in api.searched()] == ["500", "600"]  # 700 is never asked for
     assert "taxa searched: 2 of 3" in out and "min 2, max 2, taxa with none 0" in out
     assert "stopped at --max-photos 4" in out
+
+
+# --- taxa.csv, for bench --taxa ------------------------------------------------
+
+def _taxa_rows(path):
+    with open(path, newline="") as f:
+        return [(r["folder"], r["file"], r["observation_id"], r["taxon_id"], r["rank"]) for r in csv.DictReader(f)]
+
+
+def test_writes_the_taxon_of_every_original_and_distractor(tmp_path, monkeypatch, capsys):
+    _originals(tmp_path / "o", [(11, 1), (12, 2), (13, 3), (14, 4)])  # 14 has no taxon
+    api = FakeAPI({11: (500, "species"), 12: (500, "species"), 13: (600, "genus")}, {
+        500: [_obs(99, 8), _obs(96, 9)], 600: [_obs(88, 1)]})
+    _wire(monkeypatch, api)
+    assert _run(tmp_path, "--per-taxon", "2") == 0
+    out = capsys.readouterr().out
+    # a distractor gets the taxon it was picked for (a genus here: 88 could be any species in it)
+    assert _taxa_rows(tmp_path / "d" / "taxa.csv") == [
+        ("distractors", "1/880.jpg", "88", "600", "genus"),
+        ("distractors", "8/990.jpg", "99", "500", "species"),
+        ("distractors", "9/960.jpg", "96", "500", "species"),
+        ("originals", "1/110.jpg", "11", "500", "species"),
+        ("originals", "2/120.jpg", "12", "500", "species"),
+        ("originals", "3/130.jpg", "13", "600", "genus"),
+    ]
+    assert f"taxa: 6 photos listed in {tmp_path / 'd' / 'taxa.csv'} (for bench --taxa)" in out
+    assert read_taxa(tmp_path / "d" / "taxa.csv")[("originals", "3/130.jpg")] == 600
+
+
+def test_taxa_file_is_written_even_when_no_distractor_was_found(tmp_path, monkeypatch, capsys):
+    _originals(tmp_path / "o", [(11, 1)])
+    _wire(monkeypatch, FakeAPI({11: (500, "species")}, {}))
+    assert _run(tmp_path) == 0
+    assert _taxa_rows(tmp_path / "d" / "taxa.csv") == [("originals", "1/110.jpg", "11", "500", "species")]
+
+
+def test_taxa_file_keeps_rows_whose_file_is_still_there(tmp_path):
+    o, d = tmp_path / "o", tmp_path / "d"
+    for folder, f in ((o, "1/1.jpg"), (d, "8/8.jpg"), (d, "9/9.jpg")):
+        (folder / f).parent.mkdir(parents=True, exist_ok=True)
+        (folder / f).write_bytes(b"x")
+    roots = {"originals": o, "distractors": d}
+    row = lambda folder, f, t: {"folder": folder, "file": f, "observation_id": 1, "taxon_id": t, "rank": "species"}
+    write_taxa(d, [row("originals", "1/1.jpg", 5), row("distractors", "8/8.jpg", 5), row("distractors", "9/9.jpg", 5)],
+               roots)
+    (d / "9" / "9.jpg").unlink()
+    # a rerun stopped before reaching 8/8.jpg; 1/1.jpg's taxon changed; 9/9.jpg is gone
+    assert write_taxa(d, [row("originals", "1/1.jpg", 6)], roots) == 2
+    assert read_taxa(d / "taxa.csv") == {("distractors", "8/8.jpg"): 5, ("originals", "1/1.jpg"): 6}
+
+
+def test_read_taxa_skips_rows_without_a_taxon_and_needs_its_columns(tmp_path):
+    path = tmp_path / "taxa.csv"
+    path.write_bytes(b"\xef\xbb\xbf" + ("folder,file,observation_id,taxon_id,rank\r\n"
+                                         "originals,a/1.jpg,1,7,species\r\noriginals,a/2.jpg,2,,\r\n"
+                                         "elsewhere,a/3.jpg,3,7,species\r\n").encode())
+    assert read_taxa(path) == {("originals", "a/1.jpg"): 7}
+    path.write_text("file,taxon\na/1.jpg,7\n")
+    with pytest.raises(ValueError, match="folder, taxon_id"):
+        read_taxa(path)
+    assert TAXA_FIELDS[:2] == ("folder", "file")
+
+
+def test_a_taxa_file_that_cant_be_written_is_said_and_the_run_still_counts(tmp_path, monkeypatch, capsys):
+    _originals(tmp_path / "o", [(11, 1)])
+    (tmp_path / "d" / "taxa.csv").mkdir(parents=True)  # in the way: a folder of that name
+    _wire(monkeypatch, FakeAPI({11: (500, "species")}, {500: [_obs(99, 8)]}))
+    assert _run(tmp_path) == 0
+    out = capsys.readouterr().out
+    assert "taxa: couldn't update" in out and "left it as it was (IsADirectoryError" in out
+    assert _got(tmp_path / "d") == ["8/990.jpg"]

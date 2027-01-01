@@ -63,6 +63,12 @@ To get those distractors for a folder `photos` made:
 
 It looks up what each photo in `PHOTO_DIR` is identified as (from the observation links in its `attribution.csv`), then downloads up to `--per-taxon` photos of the same taxon into `OTHER_DIR`: one per observation and one per account per taxon, never from an observation in `PHOTO_DIR` or from an account that has a photo of that taxon there (its photos of other taxa are fine). Two photos of the same bird by different people are the hard case for a duplicate finder, which is the point. `--created-d1` / `--created-d2` keep them to the same upload window, and `--per-account` and `--max-photos` cap them like in `photos`. Same politeness, credits file and rules about hidden and unlicensed photos as `photos`. A photo identified only to genus or family gets distractors from anywhere in that group; the summary says how many taxa were species.
 
+It also writes `OTHER_DIR/taxa.csv`, the taxon of every photo in both folders (a distractor gets the taxon it was picked for). Give that to `bench` and it also counts false links only among pairs of photos of the same taxon, with a 95% interval, in all and across accounts:
+
+    python -m inatcheck bench PHOTO_DIR --distractors OTHER_DIR --taxa OTHER_DIR/taxa.csv
+
+That's the number to quote: across all pairs most are a beetle next to a heron, which makes any threshold look safe.
+
 ## How often does the AI detector get real photos wrong?
 
     python -m inatcheck photos ./real --created-d1 2019-01-01 --created-d2 2021-12-31 \
@@ -79,7 +85,7 @@ Point it at a folder of photos you know are real (photos uploaded before 2022, w
 Runs everything above in one go, the same way every time, and prints each step's summary:
 
 1. `census` on the newest uploads (`--census-pages`, default 50), saved as `census.json`;
-2. a near-duplicate sample: up to 500 photos uploaded September to October 2026, spread over every 3rd day, one per observation and at most 5 per account; then up to 2,000 distractors, a few photos of each sample photo's taxon from other accounts in the same months (`distractors`); then `dups` on the sample and `bench` on the sample with the distractors;
+2. a near-duplicate sample: up to 500 photos uploaded September to October 2026, spread over every 3rd day, one per observation and at most 5 per account; then up to 2,000 distractors, a few photos of each sample photo's taxon from other accounts in the same months (`distractors`); then `dups` on the sample and `bench` on the sample with the distractors (`--taxa` included);
 3. a detector sample: up to 520 photos uploaded 2019 to 2021, spread over every 30th day with the same caps, then `aibench` on it (`--skip-ai` downloads them without running the detector; the same command without it later adds the detector to that folder, with no new downloads).
 
 The windows and caps are fixed in the code, so two runs measure the same thing; `--q2-photos`, `--q2-distractors`, `--q3-photos` and `--pages-per-day` set the sizes. It wants a new or empty folder (hidden files such as `.DS_Store` don't count), and saves its settings there: run the same command again, with the same `--cache`, and it carries on where it stopped and picks the same photos. A folder filled any other way, or with other settings, is refused. At the default sizes that's at most about 670 API requests (one search per taxon in the sample) and 3,020 photo downloads, each at least a second apart, so expect an hour or more.
