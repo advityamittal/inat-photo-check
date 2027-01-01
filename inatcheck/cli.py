@@ -5,10 +5,12 @@
     python -m inatcheck aiscore PHOTO_DIR [--model ID] [--revision REV] [--threshold X] [--json]
     python -m inatcheck photos PHOTO_DIR [--cache DIR] [--pages N] [filters] [--size S] [--max-photos N]
                                [--every-days N [--per-day N]] [--per-account N] [--per-observation N]
+    python -m inatcheck distractors PHOTO_DIR OUT_DIR [--cache DIR] [--per-taxon N] [--per-account N]
+                                    [--created-d1 D] [--created-d2 D] [--max-photos N]
     python -m inatcheck bench PHOTO_DIR [--distractors DIR] [--max-phash N] [--max-dhash N] [--json]
     python -m inatcheck aibench PHOTO_DIR [--model ID] [--revision REV] [--threshold X] [--crop F] [--json]
     python -m inatcheck eval OUT_DIR [--cache DIR] [--census-pages N] [--pages-per-day N]
-                             [--q2-photos N] [--q3-photos N] [--skip-ai]
+                             [--q2-photos N] [--q3-photos N] [--q2-distractors N] [--skip-ai]
 
 dups: near-duplicate photos in a local folder. PHOTO_DIR holds one
 sub-folder per account, each with that account's photos
@@ -32,6 +34,11 @@ each day. --per-account and --per-observation cap how many photos one
 account or one observation gives, so a few prolific accounts can't fill
 the sample. See inatcheck/photos.py.
 
+distractors: for a folder made by photos, downloads a few photos of the
+same taxa from other accounts into OUT_DIR (same layout, own
+attribution.csv), the hard case for bench --distractors. See
+inatcheck/distractors.py.
+
 bench: measures the near-duplicate finder on the photos in a folder: edits
 each one the ways copies usually are and counts how often the copy is found
 again, and how often different photos are joined. See inatcheck/bench.py.
@@ -40,8 +47,8 @@ aibench: measures the AI-image detector on a folder of photos known to be
 real: how many it rates as likely AI, whole and as a centre crop. See
 inatcheck/aibench.py.
 
-eval: runs census, then the two fixed photo samples with dups, bench and
-aibench, into a new OUT_DIR, and prints every step's summary. See
+eval: runs census, then the two fixed photo samples with distractors, dups,
+bench and aibench, into a new OUT_DIR, and prints every step's summary. See
 inatcheck/evalrun.py.
 """
 
@@ -65,6 +72,7 @@ from .aiscore import (DEFAULT_MODEL, DEFAULT_THRESHOLD, Detector, MissingExtras,
                       UnknownLabels)
 from .bench import Bench, format_result
 from .census import format_summary, summarize, to_json
+from .distractors import group_by_taxon, lookup_taxa, read_originals
 from .evalrun import DEFAULTS as EVAL_DEFAULTS
 from .evalrun import SETTINGS_FILE, settings, steps
 from .client import DEFAULT_DAILY_CAP, APIError, BudgetExceeded, INatClient
@@ -408,6 +416,129 @@ def cmd_photos(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_distractors(args: argparse.Namespace) -> int:
+    for name in ("per_taxon", "per_account"):
+        if getattr(args, name) is not None and getattr(args, name) < 1:
+            print(f"--{name.replace('_', '-')} must be 1 or more", file=sys.stderr)
+            return 2
+    root, out = Path(args.photo_dir), Path(args.out_dir)
+    if not (root / ATTRIBUTION_FILE).is_file():
+        print(f"needs {root / ATTRIBUTION_FILE} (made by `photos`) to know which observations the photos are from",
+              file=sys.stderr)
+        return 2
+    if out.resolve() == root.resolve() or root.resolve() in out.resolve().parents:
+        print("OUT_DIR must be outside PHOTO_DIR: bench reads every photo under PHOTO_DIR as an original",
+              file=sys.stderr)
+        return 2
+    try:
+        originals = read_originals(root)
+    except (OSError, csv.Error, UnicodeDecodeError) as e:
+        print(f"couldn't read {root / ATTRIBUTION_FILE}: {type(e).__name__}: {e}", file=sys.stderr)
+        return 2
+    client = make_client(cache_dir=args.cache, daily_cap=args.daily_cap)
+    fetcher = make_fetcher(cache_dir=args.cache)
+    out.mkdir(parents=True, exist_ok=True)  # even with nothing to add, so `bench --distractors` can run
+    original_obs = {o["observation_id"] for o in originals}
+    taxa, groups = {}, {}
+    seen, skipped, passed, stopped, full, in_a_row = 0, Counter(), Counter(), None, False, 0
+    per_taxon, per_account, credits = Counter(), Counter(), []
+    searched = 0
+    try:
+        taxa = lookup_taxa(client, original_obs)
+        groups = group_by_taxon(originals, taxa)
+        for taxon, g in groups.items():
+            if len(credits) >= args.max_photos:  # before asking for a taxon it can't take from
+                full = True
+                break
+            query = {"photos": "true", "taxon_id": taxon, "per_page": args.per_page}
+            for name in ("created_d1", "created_d2"):
+                if getattr(args, name):
+                    query[name] = getattr(args, name)
+            searched += 1
+            used_accounts = set()
+            for o in client.iter_observations(query, max_pages=args.pages):
+                account = str((o.get("user") or {}).get("id") or "-")
+                if o.get("id") in original_obs:
+                    passed["an original's observation"] += 1
+                    continue
+                if account in g["accounts"]:
+                    passed["an original's account"] += 1
+                    continue
+                if account in used_accounts:
+                    passed["account already used for this taxon"] += 1
+                    continue
+                if args.per_account is not None and per_account[account] >= args.per_account:
+                    passed["per-account cap"] += 1
+                    continue
+                for p in o.get("photos") or []:  # the first photo of the observation it can have
+                    if len(credits) >= args.max_photos:
+                        full = True
+                        break
+                    seen += 1
+                    url = photo_url(p, args.size)
+                    if url is None:
+                        skipped[skip_reason(p) or "other host or url"] += 1
+                        continue
+                    dest = photo_path(out, o, p, url)
+                    try:
+                        if not fetcher.fetch(url, dest):
+                            skipped["already downloaded"] += 1
+                    except PhotoUnavailable as e:
+                        skipped[e.reason] += 1
+                        in_a_row += 1
+                        if in_a_row >= MAX_UNAVAILABLE_IN_A_ROW:
+                            stopped = f"{in_a_row} photos in a row couldn't be downloaded (last: {e.reason}, {e})"
+                            break
+                        continue
+                    credits.append(attribution_row(out, o, p, dest))
+                    per_taxon[taxon] += 1
+                    per_account[account] += 1
+                    used_accounts.add(account)
+                    in_a_row = 0
+                    break
+                if full or stopped or per_taxon[taxon] >= args.per_taxon:
+                    break  # this taxon is done (no request for a page it won't use)
+            if full or stopped:
+                break
+    except (BudgetExceeded, MediaBudgetExceeded) as e:
+        stopped = str(e)
+    except (APIError, OSError, http.client.HTTPException) as e:
+        stopped = f"{type(e).__name__}: {e}"
+    listed = credit_error = None
+    if credits:
+        try:
+            listed = update_attribution(out, credits)
+        except (OSError, csv.Error, UnicodeDecodeError) as e:
+            credit_error = f"{type(e).__name__}: {e}"
+    species = sum(1 for g in groups.values() if g["rank"] == "species")
+    no_taxon = len(original_obs) - len(original_obs & set(taxa))
+    print(f"originals: {len(originals)} photos from {len(original_obs)} observations in {root}; "
+          f"taxa: {len(groups)} (species {species}, other ranks {len(groups) - species}), "
+          f"observations without a taxon: {no_taxon}")
+    counts = [per_taxon[t] for t in list(groups)[:searched]]
+    spread = (f"; per taxon (--per-taxon {args.per_taxon}): min {min(counts)}, max {max(counts)}, "
+              f"taxa with none {counts.count(0)}" if counts else "")
+    print(f"distractors: {len(credits)} photos into {out}, taxa searched: {searched} of {len(groups)}{spread}")
+    print(f"photos seen: {seen}, downloaded: {fetcher.downloaded} ({fetcher.bytes_downloaded / 1e6:.1f} MB)")
+    if passed:
+        print("observations passed over: " + ", ".join(f"{k} {n}" for k, n in sorted(passed.items())))
+    if skipped:
+        print("not downloaded: " + ", ".join(f"{k} {n}" for k, n in sorted(skipped.items())))
+    hour_b, day_b = fetcher.used()
+    print(f"requests: {client.requests_made} new API, {client.cache_hits} API from cache; "
+          f"photo data this hour {hour_b / 1e6:.1f} MB, today {day_b / 1e6:.1f} MB (UTC)")
+    if listed is not None:
+        print(f"credits: {listed} photos listed in {out / ATTRIBUTION_FILE}")
+    if credit_error:
+        print(f"credits: couldn't update {out / ATTRIBUTION_FILE}, left it as it was ({credit_error})")
+    if full:
+        print(f"stopped at --max-photos {args.max_photos}")
+    if stopped:
+        print(f"stopped early: {stopped}")
+        return 3
+    return 0
+
+
 def cmd_census(args: argparse.Namespace) -> int:
     query = _query(args)
     client = make_client(cache_dir=args.cache, daily_cap=args.daily_cap)
@@ -441,7 +572,7 @@ def cmd_eval(args: argparse.Namespace) -> int:
         if getattr(args, name) < 1:
             print(f"--{name.replace('_', '-')} must be 1 or more", file=sys.stderr)
             return 2
-    s = settings(args.census_pages, args.pages_per_day, args.q2_photos, args.q3_photos)
+    s = settings(args.census_pages, args.pages_per_day, args.q2_photos, args.q3_photos, args.q2_distractors)
     out = Path(args.out_dir)
     if out.exists() and not out.is_dir():
         print(f"not a folder: {out}", file=sys.stderr)
@@ -469,6 +600,10 @@ def cmd_eval(args: argparse.Namespace) -> int:
         print(f"{q}: uploaded {w['created_d1']}..{w['created_d2']}, every {w['every_days']} days, "
               f"<= {w['per_day']} per day, <= {w['per_observation']} per observation, "
               f"<= {w['per_account']} per account, up to {w['photos']} photos")
+        if q == "q2":
+            d = s["q2_distractors"]
+            print(f"q2 distractors: same taxon as a q2 photo, same upload window, other accounts, "
+                  f"<= {d['per_taxon']} per taxon, <= {d['per_account']} per account, up to {d['photos']} photos")
     results = []
     for label, argv in steps(str(out), args.cache, s, args.daily_cap, args.skip_ai):
         print(f"\n== {label}: inatcheck {' '.join(argv)}")
@@ -536,6 +671,22 @@ def main(argv: list[str] | None = None) -> int:
     for name, help_text in CENSUS_FILTERS.items():
         ph.add_argument("--" + name.replace("_", "-"), dest=name, help=help_text)
     ph.set_defaults(func=cmd_photos)
+    ds = sub.add_parser("distractors", help="photos of the same taxa from other accounts, for bench --distractors")
+    ds.add_argument("photo_dir", help="the originals, a folder made by `photos` (reads its attribution.csv)")
+    ds.add_argument("out_dir", help="folder to fill: OUT_DIR/<account id>/<photo id>.jpg (outside PHOTO_DIR)")
+    ds.add_argument("--cache", default="cache", help="folder for cached API answers and usage (default ./cache)")
+    ds.add_argument("--pages", type=int, default=1, help="search pages to read per taxon (default 1)")
+    ds.add_argument("--per-page", type=int, default=30, help="observations per search page (default 30)")
+    ds.add_argument("--daily-cap", type=int, default=DEFAULT_DAILY_CAP)
+    ds.add_argument("--size", choices=SIZES, default="medium", help="photo size (default medium, about 500 px)")
+    ds.add_argument("--per-taxon", type=int, default=4, help="at most N photos per taxon (default 4)")
+    ds.add_argument("--per-account", type=int, metavar="N",
+                    help="at most N photos from any one account in all (photos already on disk count)")
+    ds.add_argument("--max-photos", type=int, default=1000,
+                    help="at most this many photos in the run, photos already in OUT_DIR included (default 1000)")
+    ds.add_argument("--created-d1", help="uploaded on or after (YYYY-MM-DD)")
+    ds.add_argument("--created-d2", help="uploaded on or before (YYYY-MM-DD)")
+    ds.set_defaults(func=cmd_distractors)
     b = sub.add_parser("bench", help="measure the near-duplicate finder on photos in a local folder")
     b.add_argument("photo_dir", help="the originals: PHOTO_DIR/<account>/<photo>.jpg")
     b.add_argument("--distractors", help="more photos (same layout) that should NOT match the originals")
@@ -554,7 +705,7 @@ def main(argv: list[str] | None = None) -> int:
     ab.add_argument("--json", action="store_true", help="every photo's two scores and the full histogram")
     ab.set_defaults(func=cmd_aibench)
     ev = sub.add_parser("eval", help="census + the fixed photo samples + dups, bench and aibench, in one go")
-    ev.add_argument("out_dir", help="a new (or empty) folder: census.json, q2/ and q3/ go here")
+    ev.add_argument("out_dir", help="a new (or empty) folder: census.json, q2/, q2-distractors/ and q3/ go here")
     ev.add_argument("--cache", default="cache", help="folder for cached API answers and usage (default ./cache)")
     ev.add_argument("--daily-cap", type=int, default=DEFAULT_DAILY_CAP)
     ev.add_argument("--census-pages", type=int, default=EVAL_DEFAULTS["census_pages"],
@@ -565,6 +716,8 @@ def main(argv: list[str] | None = None) -> int:
                     help=f"near-duplicate sample size (default {EVAL_DEFAULTS['q2_photos']})")
     ev.add_argument("--q3-photos", type=int, default=EVAL_DEFAULTS["q3_photos"],
                     help=f"pre-2022 sample size for the detector (default {EVAL_DEFAULTS['q3_photos']})")
+    ev.add_argument("--q2-distractors", type=int, default=EVAL_DEFAULTS["q2_distractors"],
+                    help=f"same-taxon photos for the near-duplicate test (default {EVAL_DEFAULTS['q2_distractors']})")
     ev.add_argument("--skip-ai", action="store_true", help="download the q3 photos but don't run aibench")
     ev.set_defaults(func=cmd_eval)
     args = ap.parse_args(argv)
