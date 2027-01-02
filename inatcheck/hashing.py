@@ -8,7 +8,8 @@ Two 64-bit hashes, both computed on a grayscale copy of the image:
   each coefficient compared with the block's median. Robust to re-encoding,
   resizing, mild colour/brightness changes and small crops.
 
-Neither survives large crops, mirroring or heavy edits; that is what an
+Neither survives large crops or heavy edits, and mirroring only through
+`mirror_hashes` (the same hashes of the flipped photo); the rest is what an
 image embedding is for (a later step). Distances are Hamming distances
 (number of differing bits, 0..64).
 """
@@ -90,6 +91,11 @@ def hamming(a: int, b: int) -> int:
 
 def hashes(img: Image.Image) -> dict[str, int]:
     return {"phash": phash(img), "dhash": dhash(img)}
+
+
+def mirror_hashes(img: Image.Image) -> dict[str, int]:
+    """The hashes the photo would have if it were flipped left to right."""
+    return hashes(ImageOps.exif_transpose(img).transpose(Image.Transpose.FLIP_LEFT_RIGHT))
 
 
 def to_hex(h: int) -> str:

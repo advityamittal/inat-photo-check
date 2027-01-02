@@ -76,7 +76,7 @@ from .distractors import TAXA_FILE, group_by_taxon, lookup_taxa, read_originals,
 from .evalrun import DEFAULTS as EVAL_DEFAULTS
 from .evalrun import SETTINGS_FILE, settings, steps
 from .client import DEFAULT_DAILY_CAP, APIError, BudgetExceeded, INatClient
-from .hashing import hashes, to_hex
+from .hashing import hashes, mirror_hashes, to_hex
 from .index import DEFAULT_MAX_DHASH, DEFAULT_MAX_PHASH, NearDupIndex
 from .photos import (ATTRIBUTION_FILE, SIZES, MediaBudgetExceeded, MediaFetcher, PhotoUnavailable,
                      attribution_row, photo_path, photo_url, skip_reason, update_attribution)
@@ -109,11 +109,11 @@ def build_index(root: Path, max_phash: int, max_dhash: int) -> tuple[NearDupInde
     for account, photo_id, path in iter_photos(root):
         try:
             with Image.open(path) as img:
-                h = hashes(img)
+                h, m = hashes(img), mirror_hashes(img)
         except (UnidentifiedImageError, OSError):
             skipped.append(photo_id)
             continue
-        index.add(photo_id, account, h["phash"], h["dhash"])
+        index.add(photo_id, account, h["phash"], h["dhash"], mirror=(m["phash"], m["dhash"]))
     return index, skipped
 
 

@@ -1,5 +1,7 @@
 import json
 
+from PIL import Image
+
 from inatcheck.cli import main
 from fixtures import EDITS, sixteen_bit, synthetic_photo
 
@@ -50,3 +52,12 @@ def test_a_16_bit_copy_joins_its_8_bit_original(tmp_path, capsys):
     assert main(["dups", str(tmp_path), "--json"]) == 0
     (g,) = json.loads(capsys.readouterr().out)["groups"]
     assert sorted(p["id"] for p in g["photos"]) == ["alice/p.jpg", "trudy/t.png"]
+
+
+def test_dups_finds_a_flipped_and_resaved_copy(tmp_path, capsys):
+    a = synthetic_photo(42)
+    for name, img, q in (("alice", a, 92), ("mallory", a.transpose(Image.Transpose.FLIP_LEFT_RIGHT), 60)):
+        (tmp_path / name).mkdir()
+        img.save(tmp_path / name / "p.jpg", quality=q)
+    assert main(["dups", str(tmp_path)]) == 0
+    assert "1 near-duplicate groups, 1 across accounts" in capsys.readouterr().out

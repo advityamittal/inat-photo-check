@@ -1,4 +1,6 @@
-from inatcheck.hashing import hashes
+from PIL import Image
+
+from inatcheck.hashing import hashes, mirror_hashes
 from inatcheck.index import NearDupIndex
 from fixtures import EDITS, synthetic_photo
 
@@ -86,3 +88,41 @@ def test_group_reports_worst_linked_pair():
     (g,) = idx.groups()
     assert sorted(g.photo_ids) == ["a", "b", "c"]
     assert (g.max_phash, g.max_dhash) == (9, 5)
+
+
+def _add_both_ways(index, pid, account, img):
+    h, m = hashes(img), mirror_hashes(img)
+    index.add(pid, account, h["phash"], h["dhash"], mirror=(m["phash"], m["dhash"]))
+
+
+def test_a_flipped_copy_is_found_only_with_mirror_hashes():
+    img = synthetic_photo(23)
+    for flipped_first in (False, True):
+        photos = [("orig", "alice", img), ("flip", "mallory", EDITS["jpeg_q60"](img.transpose(Image.Transpose.FLIP_LEFT_RIGHT))),
+                  ("other", "bob", synthetic_photo(24))]
+        photos[:2] = photos[1::-1] if flipped_first else photos[:2]
+        plain, both = NearDupIndex(), NearDupIndex()
+        for p in photos:
+            _add(plain, *p)
+            _add_both_ways(both, *p)
+        assert plain.groups() == []
+        (g,) = both.groups()
+        assert set(g.photo_ids) == {"orig", "flip"} and g.cross_account
+        assert g.max_phash <= 4 and g.max_dhash <= 4  # distances of the flipped comparison
+
+
+def test_both_hashes_must_be_close_the_same_way_round():
+    idx = NearDupIndex(max_phash=10, max_dhash=12)
+    far = 2**64 - 1
+    idx.add("a", "u1", 0, far, mirror=(far, 0))  # phash close as is, dhash close only when flipped
+    idx.add("b", "u2", 0, 0)
+    assert idx.pairs() == []
+
+
+def test_the_closer_way_round_gives_the_distance():
+    idx = NearDupIndex(max_phash=10, max_dhash=12)
+    idx.add("a", "u1", 0b111, 0b111, mirror=(0b1, 0b0))
+    idx.add("b", "u2", 0, 0)
+    assert idx.pairs() == [(0, 1, 1, 0)]
+    idx.records[0] = type(idx.records[0])("a", "u1", 0b1, 0b0, (0b111, 0b111))
+    assert idx.pairs() == [(0, 1, 1, 0)]

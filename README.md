@@ -12,11 +12,10 @@ Measured on real iNaturalist photos, December 2026.
 
 | edit | found |
 |---|---|
-| heavy JPEG, shrunk to 240 px, greyscale, 2% crop | 99.8–100% |
+| heavy JPEG, shrunk to 240 px, greyscale, mirrored, 2% crop | 99.8–100% |
 | 5% crop | 98% |
 | 10% crop | 50% |
 | 20% crop, white border | 1–4% |
-| mirrored | 0% |
 
 False matches: 0 in 2.16 million photo pairs, 0 in the 4,277 same-species pairs.
 
@@ -43,11 +42,11 @@ Rerun the measurements: `python -m inatcheck eval ./eval-run`. All commands: [do
 
 ## How it works
 
-Two perceptual hashes per photo. Two photos match when both hashes are close. It asks the public API for at most one request a second, caches every answer, and never fetches photos iNaturalist has hidden.
+Two perceptual hashes per photo. Two photos match when both hashes are close, as is or flipped left to right. It asks the public API for at most one request a second, caches every answer, and never fetches photos iNaturalist has hidden.
 
 ## Limits
 
-- Misses mirrored, bordered and heavily cropped copies.
+- Misses bordered and heavily cropped copies.
 - The copies in the test are simulated edits, not real thefts.
 - How well the detectors catch real AI images isn't measured yet.
 
