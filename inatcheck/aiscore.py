@@ -77,14 +77,18 @@ def ai_probability(predictions: list) -> float:
 
 
 def pipeline_classifier(model: str = DEFAULT_MODEL, revision: str | None = None) -> Classifier:
-    """A local transformers pipeline for `model` (downloads weights on first use)."""
+    """A local transformers pipeline for `model` (downloads weights on first use).
+
+    Always on the CPU: left alone it picks the Mac GPU, where recent torch
+    crashes on macOS 14, and scores then depend on the machine.
+    """
     try:
         from transformers import pipeline
     except ImportError:
         raise MissingExtras(
             "the AI-image score needs extra packages: pip install -r requirements-ai.txt") from None
     try:
-        pipe = pipeline("image-classification", model=model, revision=revision)
+        pipe = pipeline("image-classification", model=model, revision=revision, device="cpu")
     except Exception as e:  # transformers raises OSError, ValueError, ... depending on what's wrong
         at = f" (revision {revision})" if revision else ""
         raise ModelLoadError(f"couldn't load model {model}{at}: {e}") from e

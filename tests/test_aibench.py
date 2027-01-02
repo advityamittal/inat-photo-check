@@ -208,7 +208,8 @@ def test_aibench_model_that_wont_load_exits_2_without_reading_photos(tmp_path, m
     root = _tree(tmp_path)
     calls = []
 
-    def pipeline(task, model, revision):
+    def pipeline(task, model, revision, device):
+        assert device == "cpu"
         calls.append(model)
         raise OSError("Can't load the configuration of 'someone/detectr'")
 
@@ -226,7 +227,8 @@ def test_aibench_model_that_wont_load_exits_2_even_with_nothing_to_score(tmp_pat
     if contents == "only_unreadable":
         (root / "u" / "broken.jpg").write_bytes(b"not an image")
 
-    def pipeline(task, model, revision):
+    def pipeline(task, model, revision, device):
+        assert device == "cpu"
         raise OSError("Can't load the configuration of 'someone/detectr'")
 
     monkeypatch.setitem(sys.modules, "transformers", types.SimpleNamespace(pipeline=pipeline))
