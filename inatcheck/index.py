@@ -5,6 +5,10 @@ phash distance <= max_phash and dhash distance <= max_dhash. Requiring
 both cuts chance matches between different photos that happen to share
 one hash's coarse layout (two dark-background close-ups, say).
 
+A photo added with its mirror hashes is also found when it was flipped left
+to right: the pair counts when it is close either way, and the distances
+are those of the closer way.
+
 The default thresholds are starting points, not tuned values: they get
 fixed on real held-out photos, before the test run, in a pre-registration.
 
@@ -28,6 +32,7 @@ class PhotoRecord:
     account: str
     phash: int
     dhash: int
+    mirror: tuple[int, int] | None = None  # (phash, dhash) of the flipped photo
 
 
 @dataclass
@@ -57,23 +62,33 @@ class NearDupIndex:
     max_dhash: int = DEFAULT_MAX_DHASH
     records: list[PhotoRecord] = field(default_factory=list)
 
-    def add(self, photo_id: str, account: str, phash: int, dhash: int) -> None:
-        self.records.append(PhotoRecord(str(photo_id), str(account), phash, dhash))
+    def add(self, photo_id: str, account: str, phash: int, dhash: int,
+            mirror: tuple[int, int] | None = None) -> None:
+        self.records.append(PhotoRecord(str(photo_id), str(account), phash, dhash, mirror))
 
     def _arrays(self) -> tuple[np.ndarray, np.ndarray]:
         p = np.array([r.phash for r in self.records], dtype=np.uint64)
         d = np.array([r.dhash for r in self.records], dtype=np.uint64)
         return p, d
 
-    def query(self, phash: int, dhash: int) -> list[tuple[PhotoRecord, int, int]]:
+    def _near(self, p, d, phash: int, dhash: int, mirror) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """(hit, phash distance, dhash distance) of every (p, d) against one photo, as is or flipped."""
+        dp, dd = np.bitwise_count(p ^ np.uint64(phash)), np.bitwise_count(d ^ np.uint64(dhash))
+        hit = (dp <= self.max_phash) & (dd <= self.max_dhash)
+        if mirror is not None:
+            mp, md = np.bitwise_count(p ^ np.uint64(mirror[0])), np.bitwise_count(d ^ np.uint64(mirror[1]))
+            m_hit = (mp <= self.max_phash) & (md <= self.max_dhash)
+            use = m_hit & (~hit | (mp + md < dp + dd))
+            dp, dd, hit = np.where(use, mp, dp), np.where(use, md, dd), hit | m_hit
+        return hit, dp, dd
+
+    def query(self, phash: int, dhash: int, mirror: tuple[int, int] | None = None) -> list[tuple[PhotoRecord, int, int]]:
         """Records near the given hashes, closest first, as (record, dp, dd)."""
         if not self.records:
             return []
         p, d = self._arrays()
-        dp = np.bitwise_count(p ^ np.uint64(phash))
-        dd = np.bitwise_count(d ^ np.uint64(dhash))
-        hit = np.nonzero((dp <= self.max_phash) & (dd <= self.max_dhash))[0]
-        out = [(self.records[i], int(dp[i]), int(dd[i])) for i in hit]
+        hit, dp, dd = self._near(p, d, phash, dhash, mirror)
+        out = [(self.records[i], int(dp[i]), int(dd[i])) for i in np.nonzero(hit)[0]]
         out.sort(key=lambda t: (t[1] + t[2], t[0].photo_id))
         return out
 
@@ -85,9 +100,8 @@ class NearDupIndex:
         p, d = self._arrays()
         out = []
         for i in range(n - 1):
-            dp = np.bitwise_count(p[i + 1:] ^ p[i])
-            dd = np.bitwise_count(d[i + 1:] ^ d[i])
-            for k in np.nonzero((dp <= self.max_phash) & (dd <= self.max_dhash))[0]:
+            hit, dp, dd = self._near(p[i + 1:], d[i + 1:], p[i], d[i], self.records[i].mirror)
+            for k in np.nonzero(hit)[0]:
                 out.append((i, i + 1 + int(k), int(dp[k]), int(dd[k])))
         return out
 

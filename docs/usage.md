@@ -92,7 +92,7 @@ The windows and caps are fixed in the code, so two runs measure the same thing; 
 
 ## How it works
 
-Each photo gets two 64-bit perceptual hashes (a DCT hash and a difference hash). Two photos count as the same picture when both hashes are close (Hamming distance at most 10 and 12 by default; both are options). Re-encoding, resizing, brightness and grayscale barely move the hashes; small crops move them more, and large crops or mirrored copies aren't found by hashes at all.
+Each photo gets two 64-bit perceptual hashes (a DCT hash and a difference hash). Two photos count as the same picture when both hashes are close (Hamming distance at most 10 and 12 by default; both are options). Re-encoding, resizing, brightness and grayscale barely move the hashes; small crops move them more, and large crops aren't found by hashes at all. Each photo is also compared flipped left to right, so mirrored copies count too.
 
 ## Tests
 

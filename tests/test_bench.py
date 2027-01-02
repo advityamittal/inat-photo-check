@@ -45,13 +45,12 @@ def test_edits_are_deterministic():
     assert a.edited == b.edited and a.originals == b.originals
 
 
-def test_light_edits_are_found_and_mirror_and_big_crop_are_not():
+def test_light_edits_and_mirror_are_found_and_big_crop_is_not():
     r = _bench(12).result()
     e = r["edits"]
-    for name in ("jpeg_q60", "jpeg_q30", "resize_240", "crop_2pct", "grayscale"):
+    for name in ("jpeg_q60", "jpeg_q30", "resize_240", "crop_2pct", "grayscale", "mirror"):
         assert e[name]["found"] == 12, name
     # what the hashes can't do (same limits as tests/test_hashing.py)
-    assert e["mirror"]["found"] == 0
     assert e["crop_20pct"]["found"] < 12
     assert all(x["of"] == 12 for x in e.values())
     assert r["originals"] == 12 and r["accounts"] == 3 and r["distractors"] == 0
@@ -67,6 +66,16 @@ def test_a_real_duplicate_in_the_folder_is_reported_as_joined():
     assert j["cross_account"] is True and j["with_distractor"] is False
     # and each of the two edited copies now also lands near the other photo: a wrong match
     assert r["edits"]["jpeg_q60"]["wrong_matches"] == 2
+
+
+def test_a_flipped_distractor_counts_as_a_false_link_and_a_wrong_match():
+    b = _bench(3)
+    b.add_distractor("d/0.jpg", "d", EDITS["mirror"](synthetic_photo(0)))
+    r = b.result()
+    (j,) = r["joined"]
+    assert j["photos"] == ["u0/0.jpg", "d/0.jpg"]
+    assert r["edits"]["jpeg_q60"]["wrong_matches"] == 1
+    assert r["edits"]["mirror"]["wrong_matches"] == 1
 
 
 def test_distractors_count_in_false_links_and_wrong_matches_but_not_in_recall():
@@ -113,12 +122,12 @@ def test_originals_are_edited_upright():
 
 
 def test_a_16_bit_original_is_edited_as_the_picture_not_as_white():
-    # Clipped to white, every edit (the mirror too) would "find" the flat original.
+    # Clipped to white, every edit (the big crop too) would "find" the flat original.
     b = Bench()
     for s in range(4):
         b.add_original(f"u/{s}.png", "u", sixteen_bit(synthetic_photo(s)))
     e = b.result()["edits"]
-    assert e["mirror"]["found"] == 0
+    assert e["crop_20pct"]["found"] < 4
     assert e["jpeg_q60"]["found"] == e["grayscale"]["found"] == 4
 
 

@@ -25,7 +25,7 @@ from dataclasses import dataclass, field
 import numpy as np
 from PIL import Image, ImageOps
 
-from .hashing import hashes, to_8bit
+from .hashing import hashes, mirror_hashes, to_8bit
 from .index import DEFAULT_MAX_DHASH, DEFAULT_MAX_PHASH, NearDupIndex
 
 
@@ -89,12 +89,14 @@ class Bench:
     edits: dict = field(default_factory=lambda: dict(EDITS))
     originals: list = field(default_factory=list)    # (id, account, phash, dhash)
     distractors: list = field(default_factory=list)  # (id, account, phash, dhash)
+    mirrors: dict = field(default_factory=dict)      # (is distractor, index) -> (phash, dhash) of the flipped photo
     edited: dict = field(default_factory=dict)       # edit -> [(original index, phash, dhash)]
 
     def add_original(self, photo_id: str, account: str, img: Image.Image) -> None:
         img = to_8bit(ImageOps.exif_transpose(img)).convert("RGB")  # edit what people see
         h = hashes(img)
         i = len(self.originals)
+        self.mirrors[False, i] = tuple(mirror_hashes(img).values())
         self.originals.append((photo_id, account, h["phash"], h["dhash"]))
         for name, edit in self.edits.items():
             e = hashes(edit(img))
@@ -102,29 +104,30 @@ class Bench:
 
     def add_distractor(self, photo_id: str, account: str, img: Image.Image) -> None:
         h = hashes(img)
+        self.mirrors[True, len(self.distractors)] = tuple(mirror_hashes(img).values())
         self.distractors.append((photo_id, account, h["phash"], h["dhash"]))
 
     def result(self, taxa: dict | None = None) -> dict:
         """Every number. `taxa` ({photo id: taxon id}) adds false links among same-taxon pairs."""
         everyone = self.originals + self.distractors
         n = len(self.originals)
-        all_p = np.array([x[2] for x in everyone], dtype=np.uint64)
-        all_d = np.array([x[3] for x in everyone], dtype=np.uint64)
+        index = NearDupIndex(max_phash=self.max_phash, max_dhash=self.max_dhash)
+        for k, (pid, acc, p, d) in enumerate(everyone):
+            index.add(pid, acc, p, d, mirror=self.mirrors[k >= n, k - n if k >= n else k])
+        all_p, all_d = index._arrays()
+        flip_p = np.array([r.mirror[0] for r in index.records], dtype=np.uint64)
+        flip_d = np.array([r.mirror[1] for r in index.records], dtype=np.uint64)
         per_edit = {}
         for name in self.edits:
             found = wrong = 0
             for i, p, d in self.edited.get(name, []):
-                near = ((np.bitwise_count(all_p ^ np.uint64(p)) <= self.max_phash)
-                        & (np.bitwise_count(all_d ^ np.uint64(d)) <= self.max_dhash))
+                near = index._near(all_p, all_d, p, d, None)[0] | index._near(flip_p, flip_d, p, d, None)[0]
                 found += bool(near[i])
                 near[i] = False
                 wrong += bool(near.any())  # the edited copy also lands near some OTHER photo
             lo, hi = wilson(found, n)
             per_edit[name] = {"found": found, "of": n, "ci95": [round(lo, 4), round(hi, 4)],
                               "wrong_matches": wrong}
-        index = NearDupIndex(max_phash=self.max_phash, max_dhash=self.max_dhash)
-        for pid, acc, p, d in everyone:
-            index.add(pid, acc, p, d)
         m = len(everyone)
         joined = [{"photos": [everyone[i][0], everyone[j][0]], "accounts": [everyone[i][1], everyone[j][1]],
                    "cross_account": everyone[i][1] != everyone[j][1],

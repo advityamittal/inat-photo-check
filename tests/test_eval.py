@@ -148,7 +148,7 @@ def test_eval_runs_every_step_into_a_new_folder(tmp_path, monkeypatch, capsys):
     out = tmp_path / "run1"
     assert cli.main(["eval", str(out), "--cache", str(tmp_path / "c"), *SMALL]) == 0
     text = capsys.readouterr().out
-    assert text.startswith(f"inatcheck eval 0.11.3 (new run into {out})\n")
+    assert text.startswith(f"inatcheck eval 0.12.0 (new run into {out})\n")
     assert ("q2: uploaded 2026-09-01..2026-10-31, every 3 days, <= 1 per day, <= 1 per observation, "
             "<= 5 per account, up to 6 photos") in text
     assert ("q2 distractors: same taxon as a q2 photo, same upload window, other accounts, <= 2 per taxon, "
@@ -187,7 +187,7 @@ def test_the_same_command_again_continues_and_downloads_nothing_new(tmp_path, mo
     capsys.readouterr()
     assert cli.main(args) == 0
     text = capsys.readouterr().out
-    assert text.startswith(f"inatcheck eval 0.11.3 (continuing the run in {out})\n")
+    assert text.startswith(f"inatcheck eval 0.12.0 (continuing the run in {out})\n")
     assert _photos(out) == before and len(cdn.calls) == n_cdn and len(api_calls) == n_api
     assert "complete\n" in text
 

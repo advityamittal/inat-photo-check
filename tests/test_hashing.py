@@ -3,7 +3,7 @@ from PIL import Image
 
 import numpy as np
 
-from inatcheck.hashing import dhash, from_hex, hamming, hashes, phash, to_8bit, to_hex
+from inatcheck.hashing import dhash, from_hex, hamming, hashes, mirror_hashes, phash, to_8bit, to_hex
 from fixtures import EDITS, crop_frac, sixteen_bit, synthetic_photo
 
 SEEDS = range(12)
@@ -76,15 +76,17 @@ def test_exif_rotation_is_undone():
     assert hamming(phash(img), phash(shown)) <= 10
 
 
-def test_known_limits_large_crop_and_mirror_are_missed():
+def test_known_limits_large_crop_is_missed_and_mirror_needs_mirror_hashes():
     # Documented limits of hashes alone (an image embedding is the next step):
-    # a 40% crop or a mirror image is NOT found. If this test starts failing,
+    # a 40% crop is NOT found, a mirror image only through mirror_hashes. If this test starts failing,
     # the docs about what the hashes miss need updating.
     img = synthetic_photo(4)
     big_crop = crop_frac(img, 0.4)
     mirror = img.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
     assert hamming(phash(img), phash(big_crop)) > 10 or hamming(dhash(img), dhash(big_crop)) > 12
     assert hamming(phash(img), phash(mirror)) > 10
+    m = mirror_hashes(mirror)
+    assert hamming(phash(img), m["phash"]) <= 2 and hamming(dhash(img), m["dhash"]) <= 2
 
 
 def test_a_16_bit_copy_hashes_like_the_8_bit_picture():
