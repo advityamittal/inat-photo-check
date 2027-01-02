@@ -106,7 +106,8 @@ def test_missing_transformers_gives_a_plain_message(monkeypatch):
 def test_pipeline_is_built_once_with_model_and_revision(monkeypatch):
     built = []
 
-    def pipeline(task, model, revision):
+    def pipeline(task, model, revision, device):
+        assert device == "cpu"
         built.append((task, model, revision))
         return lambda img: preds(artificial=0.4, human=0.6)
 
@@ -120,7 +121,8 @@ def test_pipeline_is_built_once_with_model_and_revision(monkeypatch):
 def _failing_transformers(monkeypatch, error):
     calls = []
 
-    def pipeline(task, model, revision):
+    def pipeline(task, model, revision, device):
+        assert device == "cpu"
         calls.append(model)
         raise error
 
