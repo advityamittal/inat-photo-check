@@ -10,6 +10,8 @@ needed. This client:
 - backs off when the API is busy (HTTP 429, 502, 503, 504; honours
   Retry-After, else 5 s, 10 s, 20 s ...) and gives up after `max_retries`;
 - sends a User-Agent naming this tool and never sends credentials;
+- asks for gzip: a page of 200 observations is 4-11 MB of JSON, about 17x
+  less compressed;
 - caches every JSON answer on disk, so re-running a check costs nothing.
   Cache files are written to a temp file and then renamed, so a run that
   is cut off (Ctrl-C, killed, disk full) never leaves a half-written one;
@@ -21,6 +23,7 @@ It only does GET requests. Photo downloads are in photos.py.
 
 from __future__ import annotations
 
+import gzip
 import hashlib
 import json
 import os
@@ -29,6 +32,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import zlib
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -62,12 +66,21 @@ class APIError(RuntimeError):
 
 
 def urllib_transport(url: str, headers: dict, timeout: float) -> tuple[int, dict, bytes]:
-    req = urllib.request.Request(url, headers=headers, method="GET")
+    req = urllib.request.Request(url, headers={**headers, "Accept-Encoding": "gzip"}, method="GET")
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return resp.status, dict(resp.headers), resp.read()
+            return resp.status, dict(resp.headers), _unzipped(resp.headers, resp.read())
     except urllib.error.HTTPError as e:
-        return e.code, dict(e.headers or {}), e.read() or b""
+        return e.code, dict(e.headers or {}), _unzipped(e.headers or {}, e.read() or b"")
+
+
+def _unzipped(headers, body: bytes) -> bytes:
+    if not body or (headers.get("Content-Encoding") or "").lower() != "gzip":
+        return body
+    try:
+        return gzip.decompress(body)
+    except (EOFError, zlib.error) as e:  # cut off or damaged: a network error like any other
+        raise OSError(f"bad gzip body: {e}") from e
 
 
 def _write_atomic(path: Path, data: str | bytes) -> None:
